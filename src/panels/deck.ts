@@ -209,11 +209,28 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
 
   const selectedSigs: Record<string, string> = {};
   const paramVals: Record<string, string> = {};
+  const paramControls = new Map<string, HTMLInputElement | HTMLSelectElement>();
+  const dirtyParams = new Set<string>();
 
-  const applyRecipe = () => {
+  const currentSigInfos = (): Record<string, SignalInfo | undefined> => {
     const sigInfos: Record<string, SignalInfo | undefined> = {};
     for (const f of recipe.signals) sigInfos[f.key] = byName.get(selectedSigs[f.key]);
-    const built = recipe.build(sigInfos, paramVals);
+    return sigInfos;
+  };
+
+  const syncAutoParams = (respectDirty: boolean) => {
+    if (!recipe.autoParams) return;
+    const inferred = recipe.autoParams(currentSigInfos());
+    for (const [key, val] of Object.entries(inferred)) {
+      if (respectDirty && dirtyParams.has(key)) continue;
+      paramVals[key] = val;
+      const ctrl = paramControls.get(key);
+      if (ctrl) ctrl.value = val;
+    }
+  };
+
+  const applyRecipe = () => {
+    const built = recipe.build(currentSigInfos(), paramVals);
     if (!built) return;
     els.mathExpr.value = built.expr;
     const curName = els.mathName.value.trim();
@@ -229,11 +246,14 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
     updateEditorPreview();
   };
 
-  // Pre-seed sensible defaults from plotted signals or first physical signals
+  // Pre-seed sensible defaults from plotted signals or first physical signals,
+  // honoring optional recipe `match` patterns and preferring signals from the same message.
   const defaultPool = [
     ...state.plotted.filter((n) => byName.has(n)),
     ...signals.map((s) => s.name).filter((n) => !state.plotted.includes(n)),
   ];
+  const used = new Set<string>();
+  let preferredMessage: string | null = null;
 
   recipe.signals.forEach((field, idx) => {
     const label = document.createElement("label");
@@ -247,11 +267,31 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
       opt.textContent = sig.unit ? `${sig.name} (${sig.unit})` : sig.name;
       select.append(opt);
     }
-    const initial = defaultPool[idx] ?? defaultPool[0] ?? "";
+
+    let initial = "";
+    if (field.match) {
+      const re = field.match;
+      const sameMsgHit = preferredMessage
+        ? defaultPool.find(
+            (n) => !used.has(n) && byName.get(n)?.messageName === preferredMessage && re.test(n),
+          )
+        : undefined;
+      const anyHit = sameMsgHit ?? defaultPool.find((n) => !used.has(n) && re.test(n));
+      if (anyHit) {
+        initial = anyHit;
+        if (!preferredMessage) preferredMessage = byName.get(anyHit)?.messageName || null;
+      }
+    }
+    if (!initial) {
+      initial = defaultPool.find((n) => !used.has(n)) ?? defaultPool[idx] ?? defaultPool[0] ?? "";
+    }
+    if (initial) used.add(initial);
+
     select.value = initial;
     selectedSigs[field.key] = select.value;
     select.addEventListener("change", () => {
       selectedSigs[field.key] = select.value;
+      syncAutoParams(true);
       applyRecipe();
     });
     label.append(span, select);
@@ -274,7 +314,9 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
         select.append(opt);
       }
       select.value = field.defaultValue;
+      paramControls.set(field.key, select);
       select.addEventListener("change", () => {
+        dirtyParams.add(field.key);
         paramVals[field.key] = select.value;
         applyRecipe();
       });
@@ -284,7 +326,9 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
       input.type = "number";
       input.step = field.step ?? "any";
       input.value = field.defaultValue;
+      paramControls.set(field.key, input);
       input.addEventListener("input", () => {
+        dirtyParams.add(field.key);
         paramVals[field.key] = input.value;
         applyRecipe();
       });
@@ -293,6 +337,7 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
     host.append(label);
   });
 
+  syncAutoParams(false);
   if (signals.length > 0) applyRecipe();
 }
 

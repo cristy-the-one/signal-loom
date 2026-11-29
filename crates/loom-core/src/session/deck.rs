@@ -130,9 +130,17 @@ impl Deck {
                 }
             }
         }
-        let replay_is_cheap = log.records_in_window(query.t0_us, query.t1_us) <= MATH_RAW_RECORDS;
+        let any_full_history = derived
+            .iter()
+            .any(|(_, compiled)| compiled.needs_full_history());
+        let raw_t0 = if any_full_history {
+            log.t_start_us().min(query.t0_us)
+        } else {
+            query.t0_us
+        };
+        let replay_is_cheap = log.records_in_window(raw_t0, query.t1_us) <= MATH_RAW_RECORDS;
         let shared_raw = (!all_deps.is_empty() && replay_is_cheap)
-            .then(|| log.samples(&all_deps, query.t0_us, query.t1_us))
+            .then(|| log.samples(&all_deps, raw_t0, query.t1_us))
             .and_then(Result::ok);
         let shared_bucketed = if shared_raw.is_none() && !all_deps.is_empty() {
             Some(log.query(&QueryWindow {
@@ -149,6 +157,9 @@ impl Deck {
         for (channel, compiled) in derived {
             let result = if let Some(raw) = &shared_raw {
                 let mut result = eval_channel(channel, compiled, raw)?;
+                if raw_t0 < query.t0_us {
+                    result.points = slice_window_points(result.points, query.t0_us, query.t1_us);
+                }
                 result.points =
                     decimate_points(result.points, query.t0_us, query.t1_us, query.max_points);
                 result
@@ -173,8 +184,17 @@ impl Deck {
             .math_channel(name)
             .ok_or_else(|| Error::not_found(format!("no math channel named {name}")))?;
         let compiled = compile_math(&self.math, channel)?;
-        let raw = log.samples(compiled.dependencies(), t0_us, t1_us)?;
-        eval_channel(channel, &compiled, &raw)
+        let raw_t0 = if compiled.needs_full_history() {
+            log.t_start_us().min(t0_us)
+        } else {
+            t0_us
+        };
+        let raw = log.samples(compiled.dependencies(), raw_t0, t1_us)?;
+        let mut out = eval_channel(channel, &compiled, &raw)?;
+        if raw_t0 < t0_us {
+            out.points = slice_window_points(out.points, t0_us, t1_us);
+        }
+        Ok(out)
     }
 
     /// Stream window statistics for math channel `name` in O(1) memory.
@@ -189,6 +209,45 @@ impl Deck {
             .math_channel(name)
             .ok_or_else(|| Error::not_found(format!("no math channel named {name}")))?;
         let compiled = compile_math(&self.math, channel)?;
+        if compiled.needs_full_history() {
+            let series = self.math_series(log, name, t0_us, t1_us)?;
+            let mut count = 0u64;
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            let mut sum = 0.0;
+            let mut first = 0.0;
+            let mut last = 0.0;
+            for &(t, v) in &series.points {
+                if t < t0_us || t > t1_us {
+                    continue;
+                }
+                if count == 0 {
+                    first = v;
+                }
+                last = v;
+                if v < min {
+                    min = v;
+                }
+                if v > max {
+                    max = v;
+                }
+                sum += v;
+                count += 1;
+            }
+            if count == 0 {
+                return Err(Error::not_found(format!(
+                    "no samples of {name} in this window"
+                )));
+            }
+            return Ok(crate::dto::WindowStats {
+                count,
+                min,
+                max,
+                avg: sum / count as f64,
+                first,
+                last,
+            });
+        }
         log.math_stats(name, &compiled, t0_us, t1_us)
     }
 
@@ -225,6 +284,17 @@ impl Deck {
 
 /// A math channel with its compiled plan.
 pub(super) type Derived<'a> = (&'a MathChannel, Compiled);
+
+/// Keep the latest held point at or before `t0_us` plus all points in `[t0_us, t1_us]`.
+fn slice_window_points(points: Vec<(u64, f64)>, t0_us: u64, t1_us: u64) -> Vec<(u64, f64)> {
+    let first_in = points.partition_point(|&(t, _)| t < t0_us);
+    let start = first_in.saturating_sub(1);
+    let end = points.partition_point(|&(t, _)| t <= t1_us);
+    if start >= end {
+        return Vec::new();
+    }
+    points[start..end].to_vec()
+}
 
 /// Evaluate a compiled channel over `base`, which holds a series for each of
 /// its signals. Names are matched to the plan's variables once.

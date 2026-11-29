@@ -67,6 +67,74 @@ describe("parseMath", () => {
     expect(parseMath("unknownFn(A)").ok).toBe(false);
   });
 
+  it("parses and validates rotary, unwrap, count, held, debounce, hyst, latch, edges, and bit", () => {
+    const rot = parseMath("rotary(encoder_clicks_1, encoder_dir_1, encoder_count_1, encoder_sts_1)");
+    expect(rot.ok).toBe(true);
+    if (rot.ok) {
+      expect(rot.stateful).toBe(true);
+      expect(rot.deps).toEqual(["encoder_clicks_1", "encoder_dir_1", "encoder_count_1", "encoder_sts_1"]);
+      expect(
+        rot.evaluate(
+          new Map([
+            ["encoder_clicks_1", 1],
+            ["encoder_dir_1", 1],
+            ["encoder_count_1", 3],
+            ["encoder_sts_1", 1],
+          ]),
+        ),
+      ).toBe(0);
+    }
+
+    const rotCustom = parseMath("rotary(c, d, cnt, s, 1, 0, 0.5, 21)");
+    expect(rotCustom.ok).toBe(true);
+    if (rotCustom.ok) {
+      expect(rotCustom.evaluate(new Map([["c", 0], ["d", 0], ["cnt", 0], ["s", 1]]))).toBe(21);
+    }
+    expect(parseMath("rotary(c, d, cnt)").ok).toBe(false);
+    expect(parseMath("rotary(c, d, cnt, s, 1)").ok).toBe(false);
+
+    expect(parseMath("unwrap(Alive, 16)").ok).toBe(true);
+    expect(parseMath("unwrap(Alive, 0)").ok).toBe(false);
+
+    expect(parseMath("count(Btn)").ok).toBe(true);
+    expect(parseMath("count(Btn, Rst)").ok).toBe(true);
+    expect(parseMath("held(Btn)").ok).toBe(true);
+    expect(parseMath("debounce(Btn, 0.05)").ok).toBe(true);
+    expect(parseMath("debounce(Btn, -1)").ok).toBe(false);
+
+    const hy = parseMath("hyst(Temp, 40, 60)");
+    expect(hy.ok).toBe(true);
+    if (hy.ok) {
+      expect(hy.stateful).toBe(true);
+      expect(hy.evaluate(new Map([["Temp", 65]]))).toBe(1);
+      expect(hy.evaluate(new Map([["Temp", 50]]))).toBe(0);
+    }
+    expect(parseMath("hyst(Temp, 60, 40)").ok).toBe(false);
+
+    const lt = parseMath("latch(SetSig, RstSig)");
+    expect(lt.ok).toBe(true);
+    if (lt.ok) {
+      expect(lt.stateful).toBe(true);
+      expect(lt.evaluate(new Map([["SetSig", 1], ["RstSig", 0]]))).toBe(1);
+      expect(lt.evaluate(new Map([["SetSig", 1], ["RstSig", 1]]))).toBe(0);
+    }
+
+    expect(parseMath("rising(Btn)").ok).toBe(true);
+    expect(parseMath("falling(Btn)").ok).toBe(true);
+
+    const b1 = parseMath("bit(Word, 2)");
+    expect(b1.ok).toBe(true);
+    if (b1.ok) {
+      expect(b1.stateful).toBe(false);
+      expect(b1.evaluate(new Map([["Word", 0b10110]]))).toBe(1);
+    }
+    const bf = parseMath("bit(Word, 1, 3)");
+    expect(bf.ok).toBe(true);
+    if (bf.ok) expect(bf.evaluate(new Map([["Word", 0b10110]]))).toBe(3);
+    expect(parseMath("bit(Word, 53)").ok).toBe(false);
+    expect(parseMath("bit(Word, 50, 4)").ok).toBe(false);
+  });
+
   it("extracts identifier tokens around cursor for autocomplete", () => {
     expect(tokenAtCursor("abs(Eng", 7)).toEqual({ token: "Eng", start: 4, end: 7 });
     expect(tokenAtCursor("WheelFL - WheelFR", 5)).toEqual({ token: "Wheel", start: 0, end: 7 });
@@ -76,15 +144,61 @@ describe("parseMath", () => {
 
 describe("MATH_RECIPES", () => {
   it("builds valid expressions for every recipe", () => {
-    const a = sig("WheelFL", "km/h");
-    const b = sig("WheelFR", "km/h");
+    const pool = [
+      sig("WheelFL", "km/h"),
+      sig("WheelFR", "km/h"),
+      sig("encoder_count_1"),
+      sig("encoder_sts_1"),
+    ];
     for (const recipe of MATH_RECIPES) {
+      const sigs: Record<string, SignalInfo | undefined> = {};
+      recipe.signals.forEach((f, idx) => {
+        sigs[f.key] = pool[idx % pool.length];
+      });
       const params: Record<string, string> = {};
       for (const p of recipe.params) params[p.key] = p.defaultValue;
-      const built = recipe.build({ a, b }, params);
+      const built = recipe.build(sigs, params);
       expect(built, recipe.id).not.toBeNull();
       const parsed = parseMath(built!.expr);
       expect(parsed.ok, `${recipe.id}: ${built!.expr}`).toBe(true);
     }
+  });
+
+  it("auto-detects rotary CW/CCW codes from DBC VAL_ labels and builds concise formulas", () => {
+    const rotary = MATH_RECIPES.find((r) => r.id === "rotary")!;
+    const clicks = sig("encoder_clicks_1");
+    const dir: SignalInfo = {
+      ...sig("encoder_dir_1"),
+      labels: [
+        { value: 0, label: "IDLE" },
+        { value: 2, label: "CW" },
+        { value: 1, label: "CCW" },
+      ],
+    };
+    const count = sig("encoder_count_1");
+    const sts = sig("encoder_sts_1");
+
+    const inferred = rotary.autoParams?.({ clicks, dir, count, sts });
+    expect(inferred).toEqual({ cw: "2", ccw: "1" });
+
+    const builtDefault = rotary.build(
+      { clicks, dir, count, sts },
+      { cw: "1", ccw: "2", stsMode: "!= 0", step: "1", init: "0" },
+    );
+    expect(builtDefault).toEqual({
+      expr: "rotary(encoder_clicks_1, encoder_dir_1, encoder_count_1, encoder_sts_1)",
+      name: "encoder_1_pos",
+      unit: "clicks",
+    });
+
+    const builtCustom = rotary.build(
+      { clicks, dir, count, sts },
+      { cw: "2", ccw: "1", stsMode: "== 0", step: "0.5", init: "21" },
+    );
+    expect(builtCustom).toEqual({
+      expr: "rotary(encoder_clicks_1, encoder_dir_1, encoder_count_1, encoder_sts_1 == 0, 2, 1, 0.5, 21)",
+      name: "encoder_1_pos",
+      unit: "",
+    });
   });
 });

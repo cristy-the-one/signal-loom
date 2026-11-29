@@ -24,6 +24,41 @@ export const MATH_FUNCTIONS: readonly MathFnInfo[] = [
   { name: "deriv", signature: "deriv(x)", snippet: "deriv(|)", category: "filter", desc: "Rate of change dx/dt (units per second)" },
   { name: "delta", signature: "delta(x)", snippet: "delta(|)", category: "filter", desc: "Change since previous sample" },
   { name: "integ", signature: "integ(x)", snippet: "integ(|)", category: "filter", desc: "Trapezoidal time integral (units·s)" },
+  {
+    name: "rotary",
+    signature: "rotary(clicks, dir, count, sts[, cw, ccw[, step[, init]]])",
+    snippet: "rotary(|, , , )",
+    category: "filter",
+    desc: "Cumulative rotary encoder position from clicks, direction, roll counter, and status",
+  },
+  {
+    name: "unwrap",
+    signature: "unwrap(x, mod)",
+    snippet: "unwrap(|, 16)",
+    category: "filter",
+    desc: "Unwrap a rolling counter or angle modulo mod (e.g. 16, 256, 360)",
+  },
+  {
+    name: "count",
+    signature: "count(cond[, reset])",
+    snippet: "count(|)",
+    category: "filter",
+    desc: "Count rising edges of cond (optional reset expression)",
+  },
+  {
+    name: "held",
+    signature: "held(cond)",
+    snippet: "held(|)",
+    category: "filter",
+    desc: "Continuous active duration in seconds (resets to 0 when false)",
+  },
+  {
+    name: "debounce",
+    signature: "debounce(cond, sec)",
+    snippet: "debounce(|, 0.05)",
+    category: "filter",
+    desc: "Switch / fault debouncer: requires cond to stay steady for sec seconds",
+  },
   { name: "abs", signature: "abs(x)", snippet: "abs(|)", category: "math", desc: "Absolute value" },
   { name: "min", signature: "min(a, b, …)", snippet: "min(|, )", category: "math", desc: "Minimum of 2 or more values" },
   { name: "max", signature: "max(a, b, …)", snippet: "max(|, )", category: "math", desc: "Maximum of 2 or more values" },
@@ -44,11 +79,48 @@ export const MATH_FUNCTIONS: readonly MathFnInfo[] = [
   { name: "ln", signature: "ln(x)", snippet: "ln(|)", category: "math", desc: "Natural logarithm" },
   { name: "log10", signature: "log10(x)", snippet: "log10(|)", category: "math", desc: "Base-10 logarithm" },
   { name: "if", signature: "if(cond, then, else)", snippet: "if(| > 0, 1, 0)", category: "logic", desc: "Conditional branch (lazy)" },
+  {
+    name: "hyst",
+    signature: "hyst(x, lo, hi)",
+    snippet: "hyst(|, 40, 60)",
+    category: "logic",
+    desc: "Schmitt trigger with hysteresis: 1 at >= hi, 0 at <= lo, holds between",
+  },
+  {
+    name: "latch",
+    signature: "latch(set, reset)",
+    snippet: "latch(|, )",
+    category: "logic",
+    desc: "SR flip-flop: latches 1 on set until reset (reset-dominant)",
+  },
+  {
+    name: "rising",
+    signature: "rising(cond)",
+    snippet: "rising(|)",
+    category: "logic",
+    desc: "1-sample pulse on 0 -> non-zero rising edge",
+  },
+  {
+    name: "falling",
+    signature: "falling(cond)",
+    snippet: "falling(|)",
+    category: "logic",
+    desc: "1-sample pulse on non-zero -> 0 falling edge",
+  },
+  {
+    name: "bit",
+    signature: "bit(x, n[, width])",
+    snippet: "bit(|, 0)",
+    category: "logic",
+    desc: "Extract bit n (or unsigned bitfield of width bits starting at n)",
+  },
 ];
 
 export interface RecipeSignalField {
   key: string;
   label: string;
+  /** Optional pattern used by Guided Builder to auto-match a signal by name. */
+  match?: RegExp;
 }
 
 export interface RecipeParamField {
@@ -65,6 +137,8 @@ export interface MathRecipe {
   desc: string;
   signals: RecipeSignalField[];
   params: RecipeParamField[];
+  /** Optional hook to infer parameter defaults from selected signal metadata (e.g. DBC VAL_ labels). */
+  autoParams?(signals: Record<string, SignalInfo | undefined>): Record<string, string>;
   build(
     signals: Record<string, SignalInfo | undefined>,
     params: Record<string, string>,
@@ -319,6 +393,187 @@ export const MATH_RECIPES: readonly MathRecipe[] = [
           }
         : null,
   },
+  {
+    id: "rotary",
+    label: "Rotary Encoder",
+    desc: "Accumulate signed clicks on counter changes when status is active",
+    signals: [
+      { key: "clicks", label: "Clicks", match: /click|detent|step/i },
+      { key: "dir", label: "Direction", match: /dir/i },
+      { key: "count", label: "Counter", match: /count|cnt/i },
+      { key: "sts", label: "Status", match: /sts|stat|valid|active/i },
+    ],
+    params: [
+      { key: "cw", label: "CW value", defaultValue: "1", step: "any" },
+      { key: "ccw", label: "CCW value", defaultValue: "2", step: "any" },
+      { key: "stsMode", label: "Active status", defaultValue: "!= 0", options: ["!= 0", "== 0", "Ignore"] },
+      { key: "step", label: "Step / click", defaultValue: "1", step: "any" },
+      { key: "init", label: "Start value", defaultValue: "0", step: "any" },
+    ],
+    autoParams(s) {
+      const labels = s.dir?.labels;
+      if (!labels || labels.length === 0) return {};
+      const out: Record<string, string> = {};
+      const ccwRe = /\bccw\b|counter.?clockwise|anti.?clockwise|\bleft\b|\bdown\b|\bdec\b|\bminus\b/i;
+      const cwRe = /\bcw\b|clockwise|\bright\b|\bup\b|\binc\b|\bplus\b/i;
+      const ccwHit = labels.find((entry) => ccwRe.test(entry.label));
+      const cwHit = labels.find((entry) => !ccwRe.test(entry.label) && cwRe.test(entry.label));
+      if (cwHit) out.cw = String(cwHit.value);
+      if (ccwHit) out.ccw = String(ccwHit.value);
+      return out;
+    },
+    build(s, p) {
+      if (!s.clicks || !s.dir || !s.count || !s.sts) return null;
+      const cw = numParam(p, "cw", "1");
+      const ccw = numParam(p, "ccw", "2");
+      const step = numParam(p, "step", "1");
+      const init = numParam(p, "init", "0");
+      const stsMode = p.stsMode ?? "!= 0";
+      const stsExpr =
+        stsMode === "Ignore" ? "1" : stsMode === "== 0" ? `${s.sts.name} == 0` : s.sts.name;
+
+      const args = [s.clicks.name, s.dir.name, s.count.name, stsExpr];
+      const hasInit = Number(init) !== 0;
+      const hasStep = hasInit || Number(step) !== 1;
+      const hasDirCodes = hasStep || Number(cw) !== 1 || Number(ccw) !== 2;
+      if (hasDirCodes) args.push(cw, ccw);
+      if (hasStep) args.push(step);
+      if (hasInit) args.push(init);
+
+      const stripped = s.clicks.name.replace(/_?clicks?/i, "").replace(/^_+|_+$/g, "").replace(/__+/g, "_");
+      const name = stripped ? `${stripped}_pos` : `${s.clicks.name}_pos`;
+      return {
+        expr: `rotary(${args.join(", ")})`,
+        name,
+        unit: Number(step) === 1 ? "clicks" : "",
+      };
+    },
+  },
+  {
+    id: "unwrap",
+    label: "Rolling Counter Unwrap",
+    desc: "Turn a wrap-around counter or angle (0..mod-1) into a continuous value",
+    signals: [{ key: "a", label: "Counter / Angle", match: /count|cnt|alive|roll|angle|tick/i }],
+    params: [{ key: "mod", label: "Wrap modulus", defaultValue: "16", step: "any" }],
+    build: (s, p) =>
+      s.a
+        ? {
+            expr: `unwrap(${s.a.name}, ${numParam(p, "mod", "16")})`,
+            name: `${s.a.name}_unwrapped`,
+            unit: s.a.unit,
+          }
+        : null,
+  },
+  {
+    id: "press_count",
+    label: "Edge / Press Counter",
+    desc: "Count rising edges (button presses, pulses, or fault trips)",
+    signals: [{ key: "a", label: "Signal", match: /btn|button|switch|sts|fault|err|flag/i }],
+    params: [
+      { key: "op", label: "Active when", defaultValue: "!= 0", options: ["!= 0", "== 0", ">", "<"] },
+      { key: "val", label: "Threshold", defaultValue: "0", step: "any" },
+    ],
+    build: (s, p) => {
+      if (!s.a) return null;
+      const op = p.op ?? "!= 0";
+      const cond =
+        op === "!= 0"
+          ? s.a.name
+          : op === "== 0"
+            ? `${s.a.name} == 0`
+            : `${s.a.name} ${op} ${numParam(p, "val", "0")}`;
+      return {
+        expr: `count(${cond})`,
+        name: `${s.a.name}_count`,
+        unit: "cnt",
+      };
+    },
+  },
+  {
+    id: "held",
+    label: "Hold / Long-Press Timer",
+    desc: "Continuous time (s) a button or condition stays active",
+    signals: [{ key: "a", label: "Signal", match: /btn|button|switch|sts|active|fault/i }],
+    params: [{ key: "mode", label: "Active when", defaultValue: "!= 0", options: ["!= 0", "== 0"] }],
+    build: (s, p) => {
+      if (!s.a) return null;
+      const cond = p.mode === "== 0" ? `${s.a.name} == 0` : s.a.name;
+      return {
+        expr: `held(${cond})`,
+        name: `${s.a.name}_held`,
+        unit: "s",
+      };
+    },
+  },
+  {
+    id: "debounce",
+    label: "Debounced Switch / Fault",
+    desc: "Ignore glitches shorter than the debounce time",
+    signals: [{ key: "a", label: "Signal", match: /btn|button|switch|sts|fault|err|flag/i }],
+    params: [{ key: "sec", label: "Debounce (s)", defaultValue: "0.05", step: "0.01" }],
+    build: (s, p) =>
+      s.a
+        ? {
+            expr: `debounce(${s.a.name}, ${numParam(p, "sec", "0.05")})`,
+            name: `${s.a.name}_debounced`,
+            unit: "",
+          }
+        : null,
+  },
+  {
+    id: "hyst",
+    label: "Hysteresis (Schmitt Trigger)",
+    desc: "1 when >= High, 0 when <= Low, holds state in between",
+    signals: [{ key: "a", label: "Signal" }],
+    params: [
+      { key: "lo", label: "Low (off)", defaultValue: "40", step: "any" },
+      { key: "hi", label: "High (on)", defaultValue: "60", step: "any" },
+    ],
+    build: (s, p) =>
+      s.a
+        ? {
+            expr: `hyst(${s.a.name}, ${numParam(p, "lo", "40")}, ${numParam(p, "hi", "60")})`,
+            name: `${s.a.name}_hyst`,
+            unit: "",
+          }
+        : null,
+  },
+  {
+    id: "latch",
+    label: "SR Latch (Set / Reset)",
+    desc: "Latch 1 when Set triggers and hold until Reset",
+    signals: [
+      { key: "a", label: "Set signal" },
+      { key: "b", label: "Reset signal" },
+    ],
+    params: [],
+    build: (s) =>
+      s.a && s.b
+        ? {
+            expr: `latch(${s.a.name}, ${s.b.name})`,
+            name: `${s.a.name}_latch`,
+            unit: "",
+          }
+        : null,
+  },
+  {
+    id: "bit",
+    label: "Extract Bit / Bitfield",
+    desc: "Unpack a bit or unsigned bitfield from a status word",
+    signals: [{ key: "a", label: "Status word", match: /sts|stat|flag|mask|word|err|fault/i }],
+    params: [
+      { key: "bit", label: "LSB bit (0..52)", defaultValue: "0", step: "1" },
+      { key: "width", label: "Width (bits)", defaultValue: "1", step: "1" },
+    ],
+    build: (s, p) => {
+      if (!s.a) return null;
+      const b = numParam(p, "bit", "0");
+      const w = numParam(p, "width", "1");
+      const expr = Number(w) === 1 ? `bit(${s.a.name}, ${b})` : `bit(${s.a.name}, ${b}, ${w})`;
+      const name = Number(w) === 1 ? `${s.a.name}_b${b}` : `${s.a.name}_b${b}_${w}`;
+      return { expr, name, unit: "" };
+    },
+  },
 ];
 
 type AstNode =
@@ -331,7 +586,13 @@ type AstNode =
   | { kind: "variadic"; fn: "min" | "max" | "avg"; args: AstNode[] }
   | { kind: "clamp"; val: AstNode; lo: AstNode; hi: AstNode }
   | { kind: "if"; cond: AstNode; thenNode: AstNode; elseNode: AstNode }
-  | { kind: "stateful"; fn: "lp" | "sma" | "delta" | "deriv" | "integ"; inner: AstNode };
+  | { kind: "stateful"; fn: "lp" | "sma" | "delta" | "deriv" | "integ" | "unwrap" | "held" | "rising" | "falling"; inner: AstNode }
+  | { kind: "rotary"; clicks: AstNode; dir: AstNode; count: AstNode; sts: AstNode; init: number }
+  | { kind: "count"; cond: AstNode; reset: AstNode | null }
+  | { kind: "debounce"; cond: AstNode }
+  | { kind: "hyst"; inner: AstNode; hi: number }
+  | { kind: "latch"; set: AstNode; reset: AstNode }
+  | { kind: "bit"; inner: AstNode; shift: number; width: number };
 
 export type ParseResult =
   | {
@@ -564,6 +825,120 @@ class Parser {
       this.stateful = true;
       return { kind: "stateful", fn: name, inner };
     }
+    if (name === "rotary") {
+      const clicks = this.parseOr();
+      this.expectComma("rotary");
+      const dir = this.parseOr();
+      this.expectComma("rotary");
+      const count = this.parseOr();
+      this.expectComma("rotary");
+      const sts = this.parseOr();
+      let init = 0;
+      this.skip();
+      if (this.peek() === ",") {
+        this.pos += 1;
+        this.parseConstNumber("rotary cw");
+        this.expectComma("rotary");
+        this.parseConstNumber("rotary ccw");
+        this.skip();
+        if (this.peek() === ",") {
+          this.pos += 1;
+          this.parseConstNumber("rotary step");
+          this.skip();
+          if (this.peek() === ",") {
+            this.pos += 1;
+            init = this.parseConstNumber("rotary init");
+          }
+        }
+      }
+      this.expectClose();
+      this.stateful = true;
+      return { kind: "rotary", clicks, dir, count, sts, init };
+    }
+    if (name === "unwrap") {
+      const inner = this.parseOr();
+      this.expectComma("unwrap");
+      const modulus = this.parseConstNumber("unwrap modulus");
+      if (!Number.isFinite(modulus) || modulus <= 0) {
+        throw new Error("unwrap modulus must be greater than 0");
+      }
+      this.expectClose();
+      this.stateful = true;
+      return { kind: "stateful", fn: "unwrap", inner };
+    }
+    if (name === "count") {
+      const cond = this.parseOr();
+      this.skip();
+      let reset: AstNode | null = null;
+      if (this.peek() === ",") {
+        this.pos += 1;
+        reset = this.parseOr();
+      }
+      this.expectClose();
+      this.stateful = true;
+      return { kind: "count", cond, reset };
+    }
+    if (name === "held" || name === "rising" || name === "falling") {
+      const inner = this.parseOr();
+      this.expectClose();
+      this.stateful = true;
+      return { kind: "stateful", fn: name, inner };
+    }
+    if (name === "debounce") {
+      const cond = this.parseOr();
+      this.expectComma("debounce");
+      const sec = this.parseConstNumber("debounce seconds");
+      if (!Number.isFinite(sec) || sec < 0) {
+        throw new Error("debounce seconds must be >= 0");
+      }
+      this.expectClose();
+      this.stateful = true;
+      return { kind: "debounce", cond };
+    }
+    if (name === "hyst") {
+      const inner = this.parseOr();
+      this.expectComma("hyst");
+      const lo = this.parseConstNumber("hyst lo");
+      this.expectComma("hyst");
+      const hi = this.parseConstNumber("hyst hi");
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) {
+        throw new Error("hyst requires lo < hi");
+      }
+      this.expectClose();
+      this.stateful = true;
+      return { kind: "hyst", inner, hi };
+    }
+    if (name === "latch") {
+      const set = this.parseOr();
+      this.expectComma("latch");
+      const reset = this.parseOr();
+      this.expectClose();
+      this.stateful = true;
+      return { kind: "latch", set, reset };
+    }
+    if (name === "bit") {
+      const inner = this.parseOr();
+      this.expectComma("bit");
+      const shift = this.parseConstNumber("bit index");
+      if (!Number.isInteger(shift) || shift < 0 || shift > 52) {
+        throw new Error("bit index must be an integer between 0 and 52");
+      }
+      this.skip();
+      let width = 1;
+      if (this.peek() === ",") {
+        this.pos += 1;
+        const w = this.parseConstNumber("bit width");
+        if (!Number.isInteger(w) || w < 1 || w > 52) {
+          throw new Error("bit width must be an integer between 1 and 52");
+        }
+        width = w;
+      }
+      if (shift + width > 53) {
+        throw new Error("bit index + width must be <= 53");
+      }
+      this.expectClose();
+      return { kind: "bit", inner, shift, width };
+    }
     throw new Error(`unknown function ${name}`);
   }
 
@@ -715,8 +1090,45 @@ function evalNode(node: AstNode, values: ReadonlyMap<string, number>): number {
     case "stateful": {
       const x = evalNode(node.inner, values);
       if (!Number.isFinite(x)) return Number.NaN;
-      if (node.fn === "lp" || node.fn === "sma") return x;
+      if (node.fn === "lp" || node.fn === "sma" || node.fn === "unwrap") return x;
       return 0;
+    }
+    case "rotary": {
+      const c = evalNode(node.clicks, values);
+      const d = evalNode(node.dir, values);
+      const cnt = evalNode(node.count, values);
+      const s = evalNode(node.sts, values);
+      if (!Number.isFinite(c) || !Number.isFinite(d) || !Number.isFinite(cnt) || !Number.isFinite(s)) {
+        return Number.NaN;
+      }
+      return node.init;
+    }
+    case "count": {
+      const c = evalNode(node.cond, values);
+      const r = node.reset ? evalNode(node.reset, values) : 0;
+      if (!Number.isFinite(c) || !Number.isFinite(r)) return Number.NaN;
+      return 0;
+    }
+    case "debounce": {
+      const c = evalNode(node.cond, values);
+      return Number.isFinite(c) ? (c !== 0 ? 1 : 0) : Number.NaN;
+    }
+    case "hyst": {
+      const x = evalNode(node.inner, values);
+      return Number.isFinite(x) ? (x >= node.hi ? 1 : 0) : Number.NaN;
+    }
+    case "latch": {
+      const s = evalNode(node.set, values);
+      const r = evalNode(node.reset, values);
+      if (!Number.isFinite(s) || !Number.isFinite(r)) return Number.NaN;
+      return r === 0 && s !== 0 ? 1 : 0;
+    }
+    case "bit": {
+      const x = evalNode(node.inner, values);
+      if (!Number.isFinite(x)) return Number.NaN;
+      const raw = BigInt.asUintN(64, BigInt(Math.trunc(x)));
+      const mask = (1n << BigInt(node.width)) - 1n;
+      return Number((raw >> BigInt(node.shift)) & mask);
     }
   }
 }
