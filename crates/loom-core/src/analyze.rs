@@ -2,7 +2,8 @@
 //! comparisons (`> >= < <= == !=`), logic (`&& || !`), parentheses, stateless math
 //! functions (`abs`, `sqrt`, `pow`, `min`, `max`, `avg`, `clamp`, `round`, `floor`,
 //! `ceil`, `sign`, `sin`, `cos`, `tan`, `atan2`, `exp`, `ln`, `log10`, `hypot`,
-//! `if`), and stateful signal filters (`lp`, `sma`, `delta`, `deriv`, `integ`).
+//! `if`, `bit`), and stateful signal operators (`lp`, `sma`, `delta`, `deriv`, `integ`,
+//! `rotary`, `unwrap`, `count`, `held`, `debounce`, `hyst`, `latch`, `rising`, `falling`).
 
 use crate::error::{Error, Result};
 use std::collections::VecDeque;
@@ -16,9 +17,11 @@ pub struct Compiled {
     root: Node,
     names: Vec<String>,
     state_slots: usize,
+    full_history: bool,
 }
 
-/// Per-evaluation memory for stateful operators (`lp`, `sma`, `delta`, `deriv`, `integ`).
+/// Per-evaluation memory for stateful operators (`lp`, `sma`, `delta`, `deriv`, `integ`,
+/// `rotary`, `unwrap`, `count`, `held`, `debounce`, `hyst`, `latch`, `rising`, `falling`).
 #[derive(Debug, Default, Clone)]
 pub struct EvalState {
     slots: Vec<SlotState>,
@@ -43,6 +46,28 @@ enum SlotState {
         prev_x: f64,
         acc: f64,
     },
+    Rotary {
+        prev_count: f64,
+        acc: f64,
+    },
+    Unwrap {
+        prev_raw: f64,
+        acc: f64,
+    },
+    Count {
+        prev_high: bool,
+        total: f64,
+    },
+    Held {
+        active_since_us: Option<u64>,
+    },
+    Debounce {
+        output: bool,
+        pending_since_us: Option<u64>,
+    },
+    Hyst(bool),
+    Latch(bool),
+    Edge(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +102,57 @@ enum Node {
     Integ {
         inner: Box<Node>,
         slot: usize,
+    },
+    Rotary {
+        clicks: Box<Node>,
+        dir: Box<Node>,
+        count: Box<Node>,
+        sts: Box<Node>,
+        cw: f64,
+        ccw: f64,
+        step: f64,
+        init: f64,
+        slot: usize,
+    },
+    Unwrap {
+        inner: Box<Node>,
+        modulus: f64,
+        slot: usize,
+    },
+    Count {
+        cond: Box<Node>,
+        reset: Option<Box<Node>>,
+        slot: usize,
+    },
+    Held {
+        cond: Box<Node>,
+        slot: usize,
+    },
+    Debounce {
+        cond: Box<Node>,
+        sec: f64,
+        slot: usize,
+    },
+    Hyst {
+        inner: Box<Node>,
+        lo: f64,
+        hi: f64,
+        slot: usize,
+    },
+    Latch {
+        set: Box<Node>,
+        reset: Box<Node>,
+        slot: usize,
+    },
+    Edge {
+        cond: Box<Node>,
+        rising: bool,
+        slot: usize,
+    },
+    Bit {
+        inner: Box<Node>,
+        shift: u32,
+        width: u32,
     },
 }
 
@@ -129,6 +205,7 @@ pub fn compile(expr: &str) -> Result<Compiled> {
         pos: 0,
         names: Vec::new(),
         state_slots: 0,
+        full_history: false,
     };
     let root = parser.parse_or()?;
     parser.skip();
@@ -141,6 +218,7 @@ pub fn compile(expr: &str) -> Result<Compiled> {
         root,
         names: parser.names,
         state_slots: parser.state_slots,
+        full_history: parser.full_history,
     })
 }
 
@@ -148,6 +226,13 @@ impl Compiled {
     /// Signal names in order of first use.
     pub fn dependencies(&self) -> &[String] {
         &self.names
+    }
+
+    /// True when the expression holds cumulative or latching state that should be replayed from
+    /// the start of the recording (`rotary`, `unwrap`, `count`, `held`, `debounce`, `hyst`,
+    /// `latch`) so zoomed windows keep the true state.
+    pub fn needs_full_history(&self) -> bool {
+        self.full_history
     }
 
     /// Evaluate one sample at timestamp `t_us`. `vars[i]` is the value of
@@ -464,6 +549,322 @@ impl Node {
                     }
                 }
             }
+            Node::Rotary {
+                clicks,
+                dir,
+                count,
+                sts,
+                cw,
+                ccw,
+                step,
+                init,
+                slot,
+            } => {
+                let c_val = clicks.eval(t_us, vars, slots);
+                let d_val = dir.eval(t_us, vars, slots);
+                let cnt_val = count.eval(t_us, vars, slots);
+                let s_val = sts.eval(t_us, vars, slots);
+                let all_finite = c_val.is_finite()
+                    && d_val.is_finite()
+                    && cnt_val.is_finite()
+                    && s_val.is_finite();
+                match &mut slots[*slot] {
+                    SlotState::Rotary { prev_count, acc } => {
+                        if !all_finite {
+                            return *acc;
+                        }
+                        if (cnt_val - *prev_count).abs() > 1e-9 {
+                            *prev_count = cnt_val;
+                            if s_val != 0.0 {
+                                let dir_sign = if (d_val - *cw).abs() <= 1e-9 {
+                                    1.0
+                                } else if (d_val - *ccw).abs() <= 1e-9 {
+                                    -1.0
+                                } else {
+                                    0.0
+                                };
+                                *acc += dir_sign * c_val * *step;
+                            }
+                        }
+                        *acc
+                    }
+                    other => {
+                        if !all_finite {
+                            return f64::NAN;
+                        }
+                        *other = SlotState::Rotary {
+                            prev_count: cnt_val,
+                            acc: *init,
+                        };
+                        *init
+                    }
+                }
+            }
+            Node::Unwrap {
+                inner,
+                modulus,
+                slot,
+            } => {
+                let sample = inner.eval(t_us, vars, slots);
+                if !sample.is_finite() {
+                    return sample;
+                }
+                match &mut slots[*slot] {
+                    SlotState::Unwrap { prev_raw, acc } => {
+                        let mut diff = sample - *prev_raw;
+                        let half = 0.5 * *modulus;
+                        if diff > half || diff <= -half {
+                            diff -= (diff / *modulus).round() * *modulus;
+                        }
+                        *prev_raw = sample;
+                        *acc += diff;
+                        *acc
+                    }
+                    other => {
+                        *other = SlotState::Unwrap {
+                            prev_raw: sample,
+                            acc: sample,
+                        };
+                        sample
+                    }
+                }
+            }
+            Node::Count { cond, reset, slot } => {
+                let c_val = cond.eval(t_us, vars, slots);
+                let r_val = reset
+                    .as_deref()
+                    .map(|node| node.eval(t_us, vars, slots))
+                    .unwrap_or(0.0);
+                if !c_val.is_finite() || !r_val.is_finite() {
+                    return match &slots[*slot] {
+                        SlotState::Count { total, .. } => *total,
+                        _ => f64::NAN,
+                    };
+                }
+                let high = c_val != 0.0;
+                let rst = r_val != 0.0;
+                match &mut slots[*slot] {
+                    SlotState::Count { prev_high, total } => {
+                        if rst {
+                            *total = 0.0;
+                            *prev_high = high;
+                        } else {
+                            if high && !*prev_high {
+                                *total += 1.0;
+                            }
+                            *prev_high = high;
+                        }
+                        *total
+                    }
+                    other => {
+                        *other = SlotState::Count {
+                            prev_high: high,
+                            total: 0.0,
+                        };
+                        0.0
+                    }
+                }
+            }
+            Node::Held { cond, slot } => {
+                let c_val = cond.eval(t_us, vars, slots);
+                if !c_val.is_finite() {
+                    return f64::NAN;
+                }
+                let high = c_val != 0.0;
+                match &mut slots[*slot] {
+                    SlotState::Held { active_since_us } => {
+                        if high {
+                            if let Some(start) = *active_since_us {
+                                t_us.saturating_sub(start) as f64 / 1_000_000.0
+                            } else {
+                                *active_since_us = Some(t_us);
+                                0.0
+                            }
+                        } else {
+                            *active_since_us = None;
+                            0.0
+                        }
+                    }
+                    other => {
+                        *other = SlotState::Held {
+                            active_since_us: high.then_some(t_us),
+                        };
+                        0.0
+                    }
+                }
+            }
+            Node::Debounce { cond, sec, slot } => {
+                let c_val = cond.eval(t_us, vars, slots);
+                if !c_val.is_finite() {
+                    return match &slots[*slot] {
+                        SlotState::Debounce { output, .. } => {
+                            if *output {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                        _ => f64::NAN,
+                    };
+                }
+                let high = c_val != 0.0;
+                match &mut slots[*slot] {
+                    SlotState::Debounce {
+                        output,
+                        pending_since_us,
+                    } => {
+                        if high == *output {
+                            *pending_since_us = None;
+                        } else {
+                            let since = *pending_since_us.get_or_insert(t_us);
+                            let elapsed_s = t_us.saturating_sub(since) as f64 / 1_000_000.0;
+                            if elapsed_s + 1e-12 >= *sec {
+                                *output = high;
+                                *pending_since_us = None;
+                            }
+                        }
+                        if *output {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    other => {
+                        *other = SlotState::Debounce {
+                            output: high,
+                            pending_since_us: None,
+                        };
+                        if high {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                }
+            }
+            Node::Hyst {
+                inner,
+                lo,
+                hi,
+                slot,
+            } => {
+                let sample = inner.eval(t_us, vars, slots);
+                if !sample.is_finite() {
+                    return match &slots[*slot] {
+                        SlotState::Hyst(state) => {
+                            if *state {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                        _ => f64::NAN,
+                    };
+                }
+                match &mut slots[*slot] {
+                    SlotState::Hyst(state) => {
+                        if sample >= *hi {
+                            *state = true;
+                        } else if sample <= *lo {
+                            *state = false;
+                        }
+                        if *state {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    other => {
+                        let state = sample >= *hi;
+                        *other = SlotState::Hyst(state);
+                        if state {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                }
+            }
+            Node::Latch { set, reset, slot } => {
+                let s_val = set.eval(t_us, vars, slots);
+                let r_val = reset.eval(t_us, vars, slots);
+                if !s_val.is_finite() || !r_val.is_finite() {
+                    return match &slots[*slot] {
+                        SlotState::Latch(state) => {
+                            if *state {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                        _ => f64::NAN,
+                    };
+                }
+                let s = s_val != 0.0;
+                let r = r_val != 0.0;
+                match &mut slots[*slot] {
+                    SlotState::Latch(state) => {
+                        if r {
+                            *state = false;
+                        } else if s {
+                            *state = true;
+                        }
+                        if *state {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    other => {
+                        let state = !r && s;
+                        *other = SlotState::Latch(state);
+                        if state {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                }
+            }
+            Node::Edge { cond, rising, slot } => {
+                let c_val = cond.eval(t_us, vars, slots);
+                if !c_val.is_finite() {
+                    return f64::NAN;
+                }
+                let high = c_val != 0.0;
+                match &mut slots[*slot] {
+                    SlotState::Edge(prev) => {
+                        let fired = if *rising {
+                            high && !*prev
+                        } else {
+                            *prev && !high
+                        };
+                        *prev = high;
+                        if fired {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    other => {
+                        *other = SlotState::Edge(high);
+                        0.0
+                    }
+                }
+            }
+            Node::Bit {
+                inner,
+                shift,
+                width,
+            } => {
+                let sample = inner.eval(t_us, vars, slots);
+                if !sample.is_finite() {
+                    return f64::NAN;
+                }
+                let raw = (sample.trunc() as i64) as u64;
+                let mask = (1u64 << *width) - 1;
+                ((raw >> *shift) & mask) as f64
+            }
         }
     }
 }
@@ -483,6 +884,7 @@ struct Parser<'a> {
     pos: usize,
     names: Vec<String>,
     state_slots: usize,
+    full_history: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -780,8 +1182,185 @@ impl<'a> Parser<'a> {
                     slot,
                 })
             }
+            "rotary" => {
+                let clicks = self.parse_or()?;
+                self.expect_comma("rotary")?;
+                let dir = self.parse_or()?;
+                self.expect_comma("rotary")?;
+                let count = self.parse_or()?;
+                self.expect_comma("rotary")?;
+                let sts = self.parse_or()?;
+                let mut cw = 1.0;
+                let mut ccw = 2.0;
+                let mut step = 1.0;
+                let mut init = 0.0;
+                self.skip();
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                    cw = self.parse_const_number("rotary cw")?;
+                    self.expect_comma("rotary")?;
+                    ccw = self.parse_const_number("rotary ccw")?;
+                    self.skip();
+                    if self.peek() == Some(b',') {
+                        self.pos += 1;
+                        step = self.parse_const_number("rotary step")?;
+                        self.skip();
+                        if self.peek() == Some(b',') {
+                            self.pos += 1;
+                            init = self.parse_const_number("rotary init")?;
+                        }
+                    }
+                }
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                self.full_history = true;
+                Ok(Node::Rotary {
+                    clicks: Box::new(clicks),
+                    dir: Box::new(dir),
+                    count: Box::new(count),
+                    sts: Box::new(sts),
+                    cw,
+                    ccw,
+                    step,
+                    init,
+                    slot,
+                })
+            }
+            "unwrap" => {
+                let inner = self.parse_or()?;
+                self.expect_comma("unwrap")?;
+                let modulus = self.parse_const_number("unwrap modulus")?;
+                if !modulus.is_finite() || modulus <= 0.0 {
+                    return Err(Error::invalid("unwrap modulus must be greater than 0"));
+                }
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                self.full_history = true;
+                Ok(Node::Unwrap {
+                    inner: Box::new(inner),
+                    modulus,
+                    slot,
+                })
+            }
+            "count" => {
+                let cond = self.parse_or()?;
+                self.skip();
+                let reset = if self.peek() == Some(b',') {
+                    self.pos += 1;
+                    Some(Box::new(self.parse_or()?))
+                } else {
+                    None
+                };
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                self.full_history = true;
+                Ok(Node::Count {
+                    cond: Box::new(cond),
+                    reset,
+                    slot,
+                })
+            }
+            "held" => {
+                let cond = self.parse_or()?;
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                self.full_history = true;
+                Ok(Node::Held {
+                    cond: Box::new(cond),
+                    slot,
+                })
+            }
+            "debounce" => {
+                let cond = self.parse_or()?;
+                self.expect_comma("debounce")?;
+                let sec = self.parse_const_number("debounce seconds")?;
+                if !sec.is_finite() || sec < 0.0 {
+                    return Err(Error::invalid("debounce seconds must be >= 0"));
+                }
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                self.full_history = true;
+                Ok(Node::Debounce {
+                    cond: Box::new(cond),
+                    sec,
+                    slot,
+                })
+            }
+            "hyst" => {
+                let inner = self.parse_or()?;
+                self.expect_comma("hyst")?;
+                let lo = self.parse_const_number("hyst lo")?;
+                self.expect_comma("hyst")?;
+                let hi = self.parse_const_number("hyst hi")?;
+                if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                    return Err(Error::invalid("hyst requires lo < hi"));
+                }
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                self.full_history = true;
+                Ok(Node::Hyst {
+                    inner: Box::new(inner),
+                    lo,
+                    hi,
+                    slot,
+                })
+            }
+            "latch" => {
+                let set = self.parse_or()?;
+                self.expect_comma("latch")?;
+                let reset = self.parse_or()?;
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                self.full_history = true;
+                Ok(Node::Latch {
+                    set: Box::new(set),
+                    reset: Box::new(reset),
+                    slot,
+                })
+            }
+            "rising" | "falling" => {
+                let cond = self.parse_or()?;
+                self.expect_close()?;
+                let slot = self.alloc_slot();
+                Ok(Node::Edge {
+                    cond: Box::new(cond),
+                    rising: name == "rising",
+                    slot,
+                })
+            }
+            "bit" => {
+                let inner = self.parse_or()?;
+                self.expect_comma("bit")?;
+                let shift = self.parse_const_number("bit index")?;
+                if !shift.is_finite() || shift.fract() != 0.0 || !(0.0..=52.0).contains(&shift) {
+                    return Err(Error::invalid("bit index must be an integer between 0 and 52"));
+                }
+                self.skip();
+                let width = if self.peek() == Some(b',') {
+                    self.pos += 1;
+                    let w = self.parse_const_number("bit width")?;
+                    if !w.is_finite() || w.fract() != 0.0 || !(1.0..=52.0).contains(&w) {
+                        return Err(Error::invalid(
+                            "bit width must be an integer between 1 and 52",
+                        ));
+                    }
+                    w as u32
+                } else {
+                    1
+                };
+                let shift = shift as u32;
+                if shift + width > 53 {
+                    return Err(Error::invalid("bit index + width must be <= 53"));
+                }
+                self.expect_close()?;
+                Ok(Node::Bit {
+                    inner: Box::new(inner),
+                    shift,
+                    width,
+                })
+            }
             _ => Err(Error::invalid(format!(
-                "unknown function {name}. Supported: abs, sqrt, pow, min, max, avg, clamp, round, floor, ceil, sign, sin, cos, tan, atan2, exp, ln, log10, hypot, if, lp, sma, delta, deriv, integ."
+                "unknown function {name}. Supported: abs, sqrt, pow, min, max, avg, clamp, round, floor, ceil, sign, sin, cos, tan, atan2, exp, ln, log10, hypot, if, bit, lp, sma, delta, deriv, integ, rotary, unwrap, count, held, debounce, hyst, latch, rising, falling."
             ))),
         }
     }
@@ -1047,5 +1626,295 @@ mod tests {
                 (3_000_000, 55.0)
             ]
         );
+    }
+
+    #[test]
+    fn rotary_accumulates_signed_clicks_on_counter_changes_and_ignores_repeats_and_inactive_status()
+    {
+        // All 4 signals arrive together on each CAN frame of 0x322 ccm_encoder_01:
+        // t=0: idle (cnt=0, sts=0, dir=0, clicks=0) -> init (0)
+        // t=10: +2 CW (cnt=1, sts=1, dir=1, clicks=2) -> +2
+        // t=20: cyclic repeat of same frame (cnt=1) -> still +2 (not double-counted!)
+        // t=30: +1 CW (cnt=2, sts=1, dir=1, clicks=1) -> +3
+        // t=40: counter change while sts=0 (inactive) -> ignored, still +3
+        // t=50: -2 CCW (cnt=15->0 wrap, sts=1, dir=2, clicks=2) -> +1
+        // t=60: -3 CCW (cnt=0->1, sts=1, dir=2, clicks=3) -> -2
+        let clicks = [
+            (0, 0.0),
+            (10, 2.0),
+            (20, 2.0),
+            (30, 1.0),
+            (40, 4.0),
+            (50, 2.0),
+            (60, 3.0),
+        ];
+        let dir = [
+            (0, 0.0),
+            (10, 1.0),
+            (20, 1.0),
+            (30, 1.0),
+            (40, 1.0),
+            (50, 2.0),
+            (60, 2.0),
+        ];
+        let count = [
+            (0, 0.0),
+            (10, 1.0),
+            (20, 1.0),
+            (30, 2.0),
+            (40, 15.0),
+            (50, 0.0),
+            (60, 1.0),
+        ];
+        let sts = [
+            (0, 0.0),
+            (10, 1.0),
+            (20, 1.0),
+            (30, 1.0),
+            (40, 0.0),
+            (50, 1.0),
+            (60, 1.0),
+        ];
+
+        let enc =
+            compile("rotary(encoder_clicks_1, encoder_dir_1, encoder_count_1, encoder_sts_1)")
+                .unwrap();
+        assert!(enc.needs_full_history());
+        assert_eq!(
+            enc.eval_series(&[&clicks[..], &dir[..], &count[..], &sts[..]]),
+            [
+                (0, 0.0),
+                (10, 2.0),
+                (20, 2.0),
+                (30, 3.0),
+                (40, 3.0),
+                (50, 1.0),
+                (60, -2.0),
+            ]
+        );
+
+        // Custom step (0.5 degC/click) and initial setpoint (21.0 degC) with 0=CCW, 1=CW
+        let dir_binary = [
+            (0, 0.0),
+            (10, 1.0),
+            (20, 1.0),
+            (30, 1.0),
+            (40, 1.0),
+            (50, 0.0),
+            (60, 0.0),
+        ];
+        let temp = compile(
+            "rotary(encoder_clicks_1, encoder_dir_1, encoder_count_1, encoder_sts_1, 1, 0, 0.5, 21)",
+        )
+        .unwrap();
+        assert_eq!(
+            temp.eval_series(&[&clicks[..], &dir_binary[..], &count[..], &sts[..]]),
+            [
+                (0, 21.0),
+                (10, 22.0),
+                (20, 22.0),
+                (30, 22.5),
+                (40, 22.5),
+                (50, 21.5),
+                (60, 20.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn unwrap_handles_forward_reverse_and_angle_wraps() {
+        let cnt = [
+            (0, 14.0),
+            (10, 15.0),
+            (20, 0.0),
+            (30, 1.0),
+            (40, 0.0),
+            (50, 15.0),
+        ];
+        let u = compile("unwrap(Alive, 16)").unwrap();
+        assert!(u.needs_full_history());
+        assert_eq!(
+            u.eval_series(&[&cnt[..]]),
+            [
+                (0, 14.0),
+                (10, 15.0),
+                (20, 16.0),
+                (30, 17.0),
+                (40, 16.0),
+                (50, 15.0),
+            ]
+        );
+        assert!(compile("unwrap(Alive, 0)").is_err());
+        assert!(compile("unwrap(Alive, -16)").is_err());
+    }
+
+    #[test]
+    fn count_rising_falling_and_latch_track_digital_events() {
+        let btn = [
+            (0, 0.0),
+            (10, 1.0),
+            (20, 1.0),
+            (30, 0.0),
+            (40, 1.0),
+            (50, 0.0),
+            (60, 1.0),
+        ];
+        let rst = [
+            (0, 0.0),
+            (10, 0.0),
+            (20, 0.0),
+            (30, 0.0),
+            (40, 0.0),
+            (50, 1.0),
+            (60, 0.0),
+        ];
+
+        let cnt = compile("count(Btn)").unwrap();
+        assert!(cnt.needs_full_history());
+        assert_eq!(
+            cnt.eval_series(&[&btn[..]]),
+            [
+                (0, 0.0),
+                (10, 1.0),
+                (20, 1.0),
+                (30, 1.0),
+                (40, 2.0),
+                (50, 2.0),
+                (60, 3.0),
+            ]
+        );
+
+        let cnt_rst = compile("count(Btn, Rst)").unwrap();
+        assert_eq!(
+            cnt_rst.eval_series(&[&btn[..], &rst[..]]),
+            [
+                (0, 0.0),
+                (10, 1.0),
+                (20, 1.0),
+                (30, 1.0),
+                (40, 2.0),
+                (50, 0.0),
+                (60, 1.0),
+            ]
+        );
+
+        let r = compile("rising(Btn)").unwrap();
+        assert!(!r.needs_full_history());
+        assert_eq!(
+            r.eval_series(&[&btn[..]]),
+            [
+                (0, 0.0),
+                (10, 1.0),
+                (20, 0.0),
+                (30, 0.0),
+                (40, 1.0),
+                (50, 0.0),
+                (60, 1.0),
+            ]
+        );
+
+        let f = compile("falling(Btn)").unwrap();
+        assert_eq!(
+            f.eval_series(&[&btn[..]]),
+            [
+                (0, 0.0),
+                (10, 0.0),
+                (20, 0.0),
+                (30, 1.0),
+                (40, 0.0),
+                (50, 1.0),
+                (60, 0.0),
+            ]
+        );
+
+        let sr = compile("latch(Btn, Rst)").unwrap();
+        assert!(sr.needs_full_history());
+        assert_eq!(
+            sr.eval_series(&[&btn[..], &rst[..]]),
+            [
+                (0, 0.0),
+                (10, 1.0),
+                (20, 1.0),
+                (30, 1.0),
+                (40, 1.0),
+                (50, 0.0),
+                (60, 1.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn held_debounce_hyst_and_bit_behave_as_expected() {
+        let btn = [
+            (0, 0.0),
+            (100_000, 1.0),
+            (150_000, 0.0), // 50 ms glitch -> filtered by 100 ms debounce
+            (200_000, 1.0),
+            (250_000, 1.0),
+            (300_000, 1.0), // 100 ms held -> debounce trips high
+            (600_000, 1.0), // 400 ms held
+            (700_000, 0.0),
+        ];
+
+        let h = compile("held(Btn)").unwrap();
+        assert!(h.needs_full_history());
+        let held_out = h.eval_series(&[&btn[..]]);
+        assert!((held_out[0].1 - 0.0).abs() < 1e-9);
+        assert!((held_out[3].1 - 0.0).abs() < 1e-9);
+        assert!((held_out[4].1 - 0.05).abs() < 1e-9);
+        assert!((held_out[5].1 - 0.1).abs() < 1e-9);
+        assert!((held_out[6].1 - 0.4).abs() < 1e-9);
+        assert!((held_out[7].1 - 0.0).abs() < 1e-9);
+
+        let deb = compile("debounce(Btn, 0.1)").unwrap();
+        assert!(deb.needs_full_history());
+        assert_eq!(
+            deb.eval_series(&[&btn[..]]),
+            [
+                (0, 0.0),
+                (100_000, 0.0),
+                (150_000, 0.0),
+                (200_000, 0.0),
+                (250_000, 0.0),
+                (300_000, 1.0),
+                (600_000, 1.0),
+                (700_000, 1.0),
+            ]
+        );
+        assert!(compile("debounce(Btn, -0.1)").is_err());
+
+        let temp = [
+            (0, 50.0),
+            (10, 62.0),
+            (20, 55.0),
+            (30, 40.0),
+            (40, 58.0),
+            (50, 60.0),
+        ];
+        let hy = compile("hyst(Temp, 40, 60)").unwrap();
+        assert!(hy.needs_full_history());
+        assert_eq!(
+            hy.eval_series(&[&temp[..]]),
+            [
+                (0, 0.0),
+                (10, 1.0),
+                (20, 1.0),
+                (30, 0.0),
+                (40, 0.0),
+                (50, 1.0),
+            ]
+        );
+        assert!(compile("hyst(Temp, 60, 40)").is_err());
+
+        let b1 = compile("bit(Word, 2)").unwrap();
+        assert!(!b1.needs_full_history());
+        let mut st = EvalState::default();
+        assert_eq!(b1.eval_at(0, &[0b10110 as f64], &mut st), Some(1.0));
+        assert_eq!(b1.eval_at(0, &[0b10010 as f64], &mut st), Some(0.0));
+
+        let bf = compile("bit(Word, 1, 3)").unwrap();
+        assert_eq!(bf.eval_at(0, &[0b10110 as f64], &mut st), Some(3.0));
+        assert!(compile("bit(Word, 53)").is_err());
+        assert!(compile("bit(Word, 50, 4)").is_err());
     }
 }
