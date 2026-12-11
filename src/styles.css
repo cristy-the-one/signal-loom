@@ -50,24 +50,27 @@ button:disabled { opacity: 0.45; cursor: default; }
 .app {
   height: 100vh;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: 36px auto minmax(0, 1fr);
 }
 
 .banners {
-  flex: 1 0 100%;
+  grid-row: 2;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
-  padding: 0 10px 6px;
+  padding: 4px 10px;
+  background: #101418;
+  border-bottom: 1px solid var(--line);
   pointer-events: auto;
 }
 .banners:not(:has(p:not([hidden]))) { display: none; }
 
 .topbar {
+  grid-row: 1;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  height: 36px;
   min-height: 36px;
   gap: 12px;
   padding: 0 0 0 10px;
@@ -211,6 +214,7 @@ button.primary:hover { background: #f0b454; border-color: #f0b454; }
 .palette-trigger:hover { color: var(--amber); border-color: var(--amber); }
 
 .workspace {
+  grid-row: 3;
   position: relative;
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
