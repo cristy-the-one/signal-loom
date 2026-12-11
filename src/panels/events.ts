@@ -1,6 +1,6 @@
 import { els } from "../dom";
 import { severityOf } from "../family";
-import { formatUs } from "../format";
+import { formatCount, formatUs } from "../format";
 import { state } from "../state";
 import { scrubTo } from "../transport";
 import type { LogEvent } from "../types";
@@ -8,22 +8,21 @@ import { createVirtualList, type VirtualList } from "../virtual-list";
 
 /** Must match `.event-row { height }` in styles.css. */
 const EVENT_ROW_HEIGHT = 24;
-const SELECT_TOLERANCE_US = 500;
 
 let eventVirtual: VirtualList<LogEvent> | null = null;
 let currentEvents: readonly LogEvent[] = [];
 let lastScrolledIndex = -1;
 
-function firstSelectedIndex(events: readonly LogEvent[], playhead: number): number {
+/** Latest event at or before the playhead. It stays current until the next event. */
+function currentEventIndex(events: readonly LogEvent[], playhead: number): number {
   let lo = 0;
   let hi = events.length;
-  const target = playhead - SELECT_TOLERANCE_US;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (events[mid].tUs < target) lo = mid + 1;
+    if (events[mid].tUs <= playhead) lo = mid + 1;
     else hi = mid;
   }
-  return lo < events.length && Math.abs(events[lo].tUs - playhead) <= SELECT_TOLERANCE_US ? lo : -1;
+  return lo - 1;
 }
 
 function buildEventRow(event: LogEvent): HTMLElement {
@@ -46,8 +45,11 @@ function buildEventRow(event: LogEvent): HTMLElement {
 }
 
 function syncEventRow(el: HTMLElement, event: LogEvent): void {
-  const selected = Math.abs(event.tUs - state.playhead) <= SELECT_TOLERANCE_US;
+  const current = currentEventIndex(currentEvents, state.playhead);
+  const selected = current >= 0 && event.tUs === currentEvents[current].tUs;
   el.classList.toggle("is-selected", selected);
+  if (selected) el.setAttribute("aria-current", "true");
+  else el.removeAttribute("aria-current");
 }
 
 function virtualList(): VirtualList<LogEvent> {
@@ -55,13 +57,19 @@ function virtualList(): VirtualList<LogEvent> {
   return eventVirtual;
 }
 
-/** Marks the event rows at the playhead in O(log N) + visible rows, scrolling to newly hit events. */
+/** Marks the event the playhead has reached, and scrolls it into view when it changes. */
 export function syncEventSelection(): void {
   if (!eventVirtual || currentEvents.length === 0) return;
-  const hit = firstSelectedIndex(currentEvents, state.playhead);
+  const hit = currentEventIndex(currentEvents, state.playhead);
   if (hit !== -1 && hit !== lastScrolledIndex) {
     lastScrolledIndex = hit;
-    eventVirtual.scrollToIndex(hit);
+    const list = els.eventList;
+    const top = hit * EVENT_ROW_HEIGHT;
+    const bottom = top + EVENT_ROW_HEIGHT;
+    const viewTop = list.scrollTop;
+    const viewBottom = viewTop + list.clientHeight;
+    if (top < viewTop) list.scrollTop = top;
+    else if (bottom > viewBottom) list.scrollTop = Math.max(0, bottom - list.clientHeight);
   } else if (hit === -1) {
     lastScrolledIndex = -1;
   }
@@ -73,7 +81,13 @@ export function renderEvents(): void {
   currentEvents = events;
   lastScrolledIndex = -1;
   const truncated = state.summary?.eventsTruncated ?? false;
-  const emptyText = truncated ? "Event list truncated" : "This log has no event marks";
-  virtualList().setItems(events, emptyText, truncated ? "Event list truncated" : "");
+  const emptyText = truncated ? "Event list truncated" : "This log has no events.";
+  const total = Math.max(state.summary?.eventCount ?? events.length, events.length);
+  const footer = truncated ? `Showing ${formatCount(events.length)} of ${formatCount(total)}` : "";
+  els.eventCount.textContent = truncated
+    ? `${formatCount(events.length)} of ${formatCount(total)}`
+    : `${formatCount(events.length)} events`;
+  els.eventCount.title = "The highlighted row is the event at the playhead. The list scrolls.";
+  virtualList().setItems(events, emptyText, footer);
   syncEventSelection();
 }

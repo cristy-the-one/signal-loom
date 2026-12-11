@@ -47,6 +47,8 @@ export function adoptSummary(summary: Summary, mode: "fresh" | "keep"): void {
     state.projectPath = null;
     state.playhead = summary.tStartUs;
     state.span = duration(summary);
+    state.laneMode = "split";
+    state.yScale = "window";
     state.plotted = defaultPlotted(summary);
     state.dirty = false;
     state.overview = null;
@@ -90,7 +92,7 @@ export function applyProject(opened: ProjectOpen, path: string | null): void {
   state.boxZoom = null;
   state.solo = null;
   state.focusedLane = null;
-  state.laneMode = isLaneMode(opened.project.laneMode) ? opened.project.laneMode : "overlay";
+  state.laneMode = isLaneMode(opened.project.laneMode) ? opened.project.laneMode : "split";
   state.laneOrder = [...(opened.project.laneOrder ?? [])];
   state.signalLanes = { ...(opened.project.signalLanes ?? {}) };
   state.signalColors = { ...(opened.project.signalColors ?? {}) };

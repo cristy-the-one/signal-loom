@@ -1,7 +1,8 @@
 import { els } from "./dom";
 import { familyColor } from "./family";
-import { basename, formatCount, formatHexBytes, formatSpan, formatTimeForSpan, hexId } from "./format";
+import { basename, formatCount, formatHexBytes, formatSpan, timeWithUnit, hexId } from "./format";
 import { colorFor } from "./model";
+import { clearNotice } from "./status";
 import { state } from "./state";
 
 /** The project name and the unsaved marker; the part of the chrome a signal toggle changes. */
@@ -9,11 +10,13 @@ export function renderDirty(): void {
   const project = state.projectPath ? basename(state.projectPath) : "Untitled";
   els.projectName.textContent = state.dirty ? `${project} ·` : project;
   els.save.classList.toggle("is-dirty", state.dirty);
+  els.save.textContent = state.dirty ? "Unsaved" : "Save";
+  if (state.dirty && els.notice.dataset.kind === "save") clearNotice();
 }
 
 /** The transport bar: time, span, play state, rate, cursor stats and the frame under the playhead. */
 export function renderTransport(): void {
-  els.timeReadout.textContent = formatTimeForSpan(state.playhead, state.span);
+  els.timeReadout.textContent = timeWithUnit(state.playhead, state.span);
   els.spanReadout.textContent = formatSpan(state.span);
   els.spanReadout.title = `Visible window span: ${formatSpan(state.span)} (scroll, W/S, or [ / ] to zoom)`;
   const modes: [HTMLButtonElement, "overlay" | "split" | "grouped"][] = [
@@ -29,9 +32,18 @@ export function renderTransport(): void {
   els.laneLoupe.classList.toggle("is-active", state.laneLoupe);
   els.laneLoupe.setAttribute("aria-pressed", state.laneLoupe ? "true" : "false");
   els.laneLoupe.title = state.laneLoupe
-    ? "Hover lane magnifier: ON — click or press V to disable"
-    : "Hover lane magnifier: OFF — click or press V to enable";
-  els.play.textContent = state.playing ? "❚❚" : "▶";
+    ? "Hover loupe is armed. V opens it on the focused lane at the playhead. Click to disarm."
+    : "Hover loupe is off. Click to arm it. V opens it on the focused lane at the playhead.";
+  const faultCount = state.summary?.faults.length ?? 0;
+  els.faultCount.textContent = faultCount === 1 ? "1 fault" : `${faultCount} faults`;
+  els.yScale.textContent = state.yScale === "window" ? "Window" : "Full log";
+  els.yScale.classList.toggle("is-active", state.yScale === "log");
+  els.yScale.title =
+    state.yScale === "window"
+      ? "Vertical scale follows the visible window. Click for each signal’s full-log range."
+      : "Vertical scale is each signal’s full log. Click to follow the visible window.";
+  els.play.textContent = state.playing ? "Pause" : "Play";
+  els.play.setAttribute("aria-label", state.playing ? "Pause" : "Play");
   els.rate.textContent = `${state.rate}×`;
   els.rate.classList.toggle("is-active", state.rate !== 1);
   els.cursorRead.textContent = state.cursorText;
@@ -43,13 +55,12 @@ export function renderTransport(): void {
     return;
   }
 
-  const ordWidth = formatCount(Math.max(frame.ordinal, state.summary?.frameCount ?? 0)).length;
-  const ordText = formatCount(frame.ordinal).padStart(ordWidth);
+  const ordText = formatCount(frame.ordinal);
 
   if (frame.messageId != null) {
     const rawId = frame.extended ? `${hexId(frame.messageId)}x` : hexId(frame.messageId);
-    const idText = rawId.padEnd(frame.extended ? 11 : 5);
-    const shortHex = formatHexBytes(frame.dataHex, 8);
+    const idText = rawId;
+    const shortHex = formatHexBytes(frame.dataHex, 64);
     const dlcText = `[${frame.dlc}]`;
     const color =
       frame.values.length > 0

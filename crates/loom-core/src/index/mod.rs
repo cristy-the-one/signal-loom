@@ -27,6 +27,7 @@ mod testing;
 use crate::error::Result;
 use crate::map::{SignalMap, TimeoutFactor};
 use crate::scan::{sniff, LogFormat, ScanHints};
+use build::FaultBurst;
 use checkpoint::{Checkpoint, SnapshotTable, SpanTable};
 use integrity::IntegrityEvent;
 use signal::{MessageSignals, SignalMeta};
@@ -61,6 +62,8 @@ pub struct IndexedLog {
     t_end_us: u64,
     byte_len: u64,
     events: Vec<(u64, String)>,
+    /// Fault bursts, including ones the 5,000-label diary no longer holds.
+    faults: Vec<FaultBurst>,
     /// Checksum and counter events, beside the labels in `events`. A timeout
     /// is not recorded here. Crate-visible only; the labelled list is unchanged.
     integrity_events: Vec<IntegrityEvent>,
@@ -212,6 +215,10 @@ impl IndexedLog {
 
     pub fn events(&self) -> &[(u64, String)] {
         &self.events
+    }
+
+    pub(crate) fn faults(&self) -> &[FaultBurst] {
+        &self.faults
     }
 
     pub fn skipped(&self) -> u64 {

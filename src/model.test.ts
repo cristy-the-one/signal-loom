@@ -7,6 +7,7 @@ import {
   defaultColorFor,
   defaultPlotted,
   duration,
+  faultStep,
   hasData,
   isCompareName,
   labelForValue,
@@ -46,6 +47,7 @@ function summary(partial: Partial<Summary> = {}): Summary {
     bytes: 0,
     signals: [],
     events: [],
+    faults: [],
     skippedRecords: 0,
     warnings: [],
     timeoutFactor: 2.5,
@@ -215,6 +217,21 @@ describe("colorFor", () => {
 
     state.signalColors = {};
     state.summary = null;
+  });
+});
+
+describe("faultStep", () => {
+  const faults = [
+    { tUs: 1_000, label: "Checksum" },
+    { tUs: 5_000_000, label: "DTC P0301" },
+  ];
+
+  it("skips ordinary time and lands on the next or previous fault", () => {
+    expect(faultStep(faults, 0, 1)?.label).toBe("Checksum");
+    expect(faultStep(faults, 1_000, 1)?.label).toBe("DTC P0301");
+    expect(faultStep(faults, 5_000_000, 1)).toBeNull();
+    expect(faultStep(faults, 5_000_000, -1)?.label).toBe("Checksum");
+    expect(faultStep(faults, 1_000, -1)).toBeNull();
   });
 });
 

@@ -57,6 +57,11 @@ function bindWindowControls(): void {
 function bind(): void {
   bindRenderers({ paint, chrome: paintChrome });
   els.runtime.textContent = api.inTauri() ? "Desktop" : "Browser preview";
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  els.btnHelp.textContent = "Commands";
+  els.btnHelp.title = mac
+    ? "Command palette (Cmd+K or ?)"
+    : "Command palette (Ctrl+K or ?)";
   bindWindowControls();
   bindFiles();
   bindKeys();

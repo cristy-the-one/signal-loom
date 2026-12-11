@@ -373,11 +373,11 @@ function widgetWidth(item: ResolvedWidget): number {
     case "digit":
       return Math.max(30, Math.min(64, item.label.length * 6 + 10));
     case "bar":
-      return Math.max(BAR_W, Math.min(48, item.label.length * 6 + 6));
+      return item.signal == null ? 72 : Math.max(BAR_W, Math.min(48, item.label.length * 6 + 6));
     case "value":
       return 86;
     case "lamp":
-      return Math.max(46, Math.min(82, item.label.length * 7 + 16));
+      return item.signal == null ? 78 : Math.max(46, Math.min(82, item.label.length * 7 + 16));
   }
 }
 
@@ -533,16 +533,18 @@ export function drawWidgets(
         digitTile(ctx, layout.cx, layout.cy, r.value, r.enumLabel, r.label, r.color, r.assigned);
         break;
       case "bar": {
-        const bx = layout.cx - BAR_W / 2;
+        const unbound = r.signal == null;
+        const bw = unbound ? layout.box.w : BAR_W;
+        const bx = layout.cx - bw / 2;
         const hot = r.warnFrom != null && r.value != null && r.value >= r.warnFrom;
-        barGauge(ctx, bx, layout.barY, BAR_W, layout.barH, r.value, r.min, r.max, hot ? RED : r.color, r.label, r.decimals, hot);
+        barGauge(ctx, bx, layout.barY, bw, layout.barH, r.value, r.min, r.max, hot ? RED : r.color, r.label, r.decimals, hot, unbound);
         break;
       }
       case "value":
         valueCard(ctx, b, r.value, r.enumLabel, r.label, r.unit, r.decimals, r.color);
         break;
       case "lamp":
-        lampChip(ctx, b, r.label, r.lit, r.color);
+        lampChip(ctx, b, r.label, r.lit, r.color, r.signal != null);
         break;
     }
     ctx.restore();
@@ -734,6 +736,7 @@ function barGauge(
   label: string,
   decimals = 0,
   hot = false,
+  unbound = false,
 ): void {
   ctx.fillStyle = hot ? "rgba(255, 90, 69, 0.14)" : WELL;
   ctx.strokeStyle = hot ? RED : RULE;
@@ -748,13 +751,13 @@ function barGauge(
     ctx.fillStyle = color;
     ctx.fillRect(x + 3, y + height - 2 - fillH, width - 6, fillH);
   }
-  ctx.fillStyle = TEXT;
-  ctx.font = `10px ${MONO}`;
+  ctx.fillStyle = unbound ? "#d5dee6" : TEXT;
+  ctx.font = unbound ? `11px ${SANS}` : `10px ${MONO}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.fillText(value == null ? "—" : value.toFixed(decimals), x + width / 2, y + 3);
-  ctx.fillStyle = TEXT_MUTED;
-  ctx.font = `9px ${MONO}`;
+  ctx.fillText(unbound ? "no signal" : value == null ? "—" : value.toFixed(decimals), x + width / 2, y + 3);
+  ctx.fillStyle = unbound ? "#d5dee6" : TEXT_MUTED;
+  ctx.font = unbound ? `11px ${MONO}` : `9px ${MONO}`;
   ctx.fillText(label.slice(0, 7), x + width / 2, y + height + 3);
 }
 
@@ -810,18 +813,27 @@ function valueCard(
   }
 }
 
-function lampChip(ctx: CanvasRenderingContext2D, box: Box, label: string, lit: boolean, color: string): void {
+function lampChip(
+  ctx: CanvasRenderingContext2D,
+  box: Box,
+  label: string,
+  lit: boolean,
+  color: string,
+  bound: boolean,
+): void {
   ctx.beginPath();
   roundRect(ctx, box.x, box.y, box.w, box.h, 2);
   ctx.fillStyle = lit ? color : SURFACE;
   ctx.fill();
   ctx.strokeStyle = lit ? color : EDGE;
+  ctx.setLineDash(bound ? [] : [2, 2]);
   ctx.stroke();
-  ctx.fillStyle = lit ? "#121418" : TEXT_FAINT;
-  ctx.font = `600 10px ${SANS}`;
+  ctx.setLineDash([]);
+  ctx.fillStyle = lit ? "#121418" : "#d5dee6";
+  ctx.font = `600 11px ${SANS}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label.slice(0, 10), box.x + box.w / 2, box.y + box.h / 2);
+  ctx.fillText(bound ? label.slice(0, 10) : "no signal", box.x + box.w / 2, box.y + box.h / 2);
 }
 
 export function drawBus(canvas: HTMLCanvasElement, load: BusLoad | null): void {
@@ -831,7 +843,7 @@ export function drawBus(canvas: HTMLCanvasElement, load: BusLoad | null): void {
   ctx.fillStyle = "#0b0e12";
   ctx.fillRect(0, 0, w, h);
   const pad = 8;
-  ctx.font = `10px ${MONO}`;
+  ctx.font = `12px ${MONO}`;
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
   ctx.fillStyle = "#d5dee6";
@@ -839,9 +851,8 @@ export function drawBus(canvas: HTMLCanvasElement, load: BusLoad | null): void {
   // widest possible label, so neither moves as the numbers change.
   const rate = load ? load.rate.toFixed(0).padStart(4) : "   —";
   const pct = load ? (load.load * 100).toFixed(1).padStart(5) : "    —";
-  const frames = load ? String(load.frames).padStart(4) : "   —";
-  ctx.fillText(`${rate} f/s   ${pct}% of 500 kbit/s   ${frames} fr / 1 s`, pad, h / 2);
-  const textW = ctx.measureText("9999 f/s   100.0% of 500 kbit/s   9999 fr / 1 s").width;
+  ctx.fillText(`${rate} f/s   ${pct}% of 500 kbit/s`, pad, h / 2);
+  const textW = ctx.measureText("9999 f/s   100.0% of 500 kbit/s").width;
   const barX = pad + textW + 12;
   const barW = Math.max(24, w - barX - pad);
   const barY = Math.max(3, (h - 6) / 2);

@@ -26,28 +26,34 @@
         </div>
         <div class="actions">
           <span class="runtime" id="runtime">Desktop</span>
-          <button type="button" id="btn-sample" title="Load the built-in cluster drive">Sample</button>
-          <button type="button" id="btn-open" title="Open a log (Ctrl/Cmd+O)">Open</button>
-          <button type="button" id="btn-map" title="Replace the signal map">Map</button>
-          <label class="ch-field" title="Channel for an added DBC. 0 applies on every channel.">Ch
-            <input id="dbc-channel" type="number" min="0" max="255" value="0" />
-          </label>
-          <button type="button" id="btn-add-map" title="Add another DBC on this channel">Add</button>
+          <span id="map-fit" class="map-fit" hidden></span>
+          <button type="button" id="btn-sample" class="primary" title="Load the built-in sample">Sample</button>
+          <button type="button" id="btn-open" class="primary" title="Open a log (Ctrl/Cmd+O)">Open</button>
+          <div class="action-log" id="action-log" hidden>
+            <button type="button" id="btn-decode" aria-expanded="false" aria-controls="decode-menu">Decode</button>
+            <div id="decode-menu" class="decode-menu" hidden>
+              <button type="button" id="btn-map" title="Replace the DBC or signal map">Replace DBC</button>
+              <label class="ch-field" title="Channel for an added DBC. 0 applies on every channel.">Channel
+                <input id="dbc-channel" type="number" min="0" max="255" value="0" />
+              </label>
+              <button type="button" id="btn-add-map" title="Add another DBC on this channel">Add DBC</button>
+            </div>
+          </div>
           <button type="button" id="btn-project" title="Open a .loom project (Ctrl/Cmd+Shift+O)">Project</button>
           <button type="button" id="btn-save" title="Save project (Ctrl/Cmd+S)">Save</button>
-          <button type="button" id="btn-help" class="palette-trigger" title="Command palette &amp; keyboard shortcuts (Ctrl+K or ?)">⌘K</button>
+          <button type="button" id="btn-help" class="palette-trigger" title="Command palette (Ctrl+K or ?)">Commands</button>
         </div>
         <div class="win-controls" id="win-controls" hidden>
           <button type="button" id="win-min" class="win-btn" title="Minimize" aria-label="Minimize">─</button>
           <button type="button" id="win-max" class="win-btn" title="Maximize" aria-label="Maximize">☐</button>
           <button type="button" id="win-close" class="win-btn is-close" title="Close" aria-label="Close">×</button>
         </div>
+        <div class="banners">
+          <p id="error" class="error" role="alert" hidden></p>
+          <p id="warn" class="warn" role="status" hidden></p>
+          <p id="notice" class="notice" role="status" hidden></p>
+        </div>
       </header>
-      <div class="banners">
-        <p id="error" class="error" role="alert" hidden></p>
-        <p id="warn" class="warn" hidden></p>
-        <p id="notice" class="notice" role="status" hidden></p>
-      </div>
       <div class="workspace" id="workspace">
         <button type="button" id="rail-edge" class="rail-edge" title="Hover to peek signals · Click to pin sidebar open (Ctrl+B)" aria-label="Show signals sidebar">›</button>
         <aside class="rail" id="rail">
@@ -63,12 +69,13 @@
             <label class="search">
               <span class="sr">Filter signals</span>
               <input id="sig-filter" type="search" placeholder="Filter name, unit, message" autocomplete="off" />
+              <button type="button" id="sig-clear" hidden>Clear filter</button>
             </label>
             <div id="sig-list" class="sig-list" role="list"></div>
           </section>
           <section class="rail-block marks-block">
             <div class="tabs" role="tablist">
-              <button type="button" data-tab="marks" class="is-on">Marks</button>
+              <button type="button" data-tab="marks" class="is-on">Bookmarks</button>
               <button type="button" data-tab="notes">Notes</button>
               <button type="button" data-tab="math">Math</button>
               <button type="button" data-tab="alerts">Alerts</button>
@@ -77,13 +84,9 @@
             <div id="panel-marks">
               <form id="mark-form" class="mark-form">
                 <input id="mark-label" type="text" maxlength="80" placeholder="Bookmark at playhead" />
-                <button type="submit">Add</button>
+                <button type="submit">Add bookmark</button>
               </form>
               <div id="mark-list" class="mark-list"></div>
-              <header class="rail-head subhead">
-                <h2>Events</h2>
-              </header>
-              <div id="event-list" class="mark-list"></div>
             </div>
             <div id="panel-notes" hidden>
               <form id="note-form" class="mark-form">
@@ -106,7 +109,8 @@
             </div>
             <div id="panel-alerts" hidden>
               <form id="trig-form" class="stack-form">
-                <input id="trig-signal" type="text" list="signal-names" placeholder="Signal" autocomplete="off" />
+                <input id="trig-signal" type="text" list="signal-names" placeholder="Signal name" aria-label="Signal" aria-describedby="trig-error" autocomplete="off" />
+                <p id="trig-error" class="field-error" hidden></p>
                 <div class="inline">
                   <select id="trig-op" aria-label="Comparison">
                     <option value=">">&gt;</option>
@@ -114,7 +118,9 @@
                     <option value=">=">&gt;=</option>
                     <option value="<=">&lt;=</option>
                   </select>
-                  <input id="trig-value" type="number" step="0.1" value="0" />
+                  <label class="fine">Threshold
+                    <input id="trig-value" type="number" step="0.1" value="0" aria-label="Threshold" />
+                  </label>
                   <button type="submit">Arm</button>
                 </div>
               </form>
@@ -122,13 +128,13 @@
               <label class="fine" title="A message with a cycle time in the DBC is marked late after this many cycles without a frame.">Timeout ×
                 <input id="timeout-factor" type="number" min="1" max="100" step="0.5" value="2.5" />
               </label>
-              <p class="hint">Cycle times without a frame before a message is marked late: 2.5 × 100 ms is 250 ms.</p>
+              <p id="timeout-hint" class="hint"></p>
             </div>
             <div id="panel-drive" hidden>
               <div class="stack-form">
                 <div class="inline">
                   <button type="button" id="btn-compare">Compare</button>
-                  <button type="button" id="btn-compare-clear">Clear</button>
+                  <button type="button" id="btn-compare-clear">Clear compare</button>
                 </div>
                 <label class="fine">Offset ms
                   <input id="compare-offset" type="number" step="1" value="0" />
@@ -137,21 +143,27 @@
                 <div class="inline">
                   <button type="button" id="cursor-a" title="Cursor A at playhead (1)">A</button>
                   <button type="button" id="cursor-b" title="Cursor B at playhead (2)">B</button>
-                  <button type="button" id="cursor-clear">Clear</button>
+                  <button type="button" id="cursor-clear">Clear cursors</button>
                 </div>
                 <div class="inline">
                   <button type="button" id="export-csv">CSV</button>
                   <button type="button" id="export-slog">Trim log</button>
                 </div>
                 <p class="hint">Cursors measure Δt, Δvalue, min, max, and average. Export uses the cursor span, or the visible window.</p>
-                <label class="opt-in">
-                  <input id="capture-arm" type="checkbox" />
-                  Listen only. Never transmits.
-                </label>
-                <div class="inline">
-                  <input id="capture-iface" type="text" value="can0" maxlength="15" spellcheck="false" aria-label="SocketCAN interface" />
-                  <input id="capture-ms" type="number" min="100" max="30000" step="100" value="2000" aria-label="Capture length in milliseconds" />
-                  <button type="button" id="btn-capture" disabled>Capture</button>
+                <div id="capture-block">
+                  <label class="opt-in">
+                    <input id="capture-arm" type="checkbox" />
+                    Listen only. Never transmits. Capture replaces the open log.
+                  </label>
+                  <div class="inline">
+                    <label class="ch-field">SocketCAN
+                      <input id="capture-iface" type="text" value="can0" maxlength="15" spellcheck="false" aria-label="SocketCAN interface" />
+                    </label>
+                    <label class="ch-field">ms
+                      <input id="capture-ms" type="number" min="100" max="30000" step="100" value="2000" aria-label="Capture length in milliseconds" />
+                    </label>
+                    <button type="button" id="btn-capture" disabled>Capture</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -160,9 +172,10 @@
         <main class="viewport" id="viewport">
           <div class="viewport-body" id="viewport-body">
             <div class="cluster-strip">
-              <canvas id="gauges" aria-label="Cluster gadgets. Click a gadget to customize, or drag to reorder."></canvas>
+              <canvas id="gauges" aria-label="Cluster gadgets. Click a gadget to customize, or drag to reorder." aria-describedby="cluster-readout"></canvas>
+              <ul id="cluster-readout" class="cluster-readout"></ul>
               <div class="cluster-actions">
-                <button type="button" id="btn-cluster-add" title="Add a new gadget to the cluster (+)">+ Add</button>
+                <button type="button" id="btn-cluster-add" title="Add a new gadget to the cluster (+)">Add gadget</button>
                 <button type="button" id="btn-cluster-reset" title="Restore default cluster gadgets">Reset</button>
               </div>
             </div>
@@ -176,10 +189,11 @@
                 <div id="cross-time"></div>
                 <div id="cross-vals"></div>
               </div>
+              <button type="button" id="fault-line" class="fault-line" hidden></button>
               <div id="lane-loupe-panel" class="lane-loupe-panel" hidden>
                 <div class="lane-loupe-head">
                   <span id="lane-loupe-title" class="lane-loupe-title"></span>
-                  <span class="lane-loupe-meta"><kbd>↑</kbd><kbd>↓</kbd> lane · <kbd>Esc</kbd> close · <kbd>V</kbd> toggle</span>
+                  <span class="lane-loupe-meta"><kbd>↑</kbd><kbd>↓</kbd> lane · <kbd>Esc</kbd> close · <kbd>V</kbd> opens at the playhead</span>
                 </div>
                 <div class="lane-loupe-tier">
                   <span id="lane-loupe-1-tag" class="lane-loupe-tag"></span>
@@ -191,8 +205,22 @@
                 </div>
               </div>
               <p id="scale-note" class="scale-note" hidden>Each trace is scaled across the whole log</p>
-              <p id="stage-msg" class="stage-msg">No log on the deck. Load the synthetic hypercar sample or open a CAN log.</p>
+              <div id="empty-deck" class="empty-deck">
+                <p>Drop a log on the deck, or open one.</p>
+                <div class="empty-actions">
+                  <button type="button" id="empty-open" class="primary">Open log</button>
+                  <button type="button" id="empty-sample">Load sample</button>
+                </div>
+              </div>
+              <p id="stage-msg" class="stage-msg" hidden></p>
             </div>
+            <section class="event-strip" id="event-strip" aria-label="Events">
+              <header class="rail-head subhead">
+                <h2>Events</h2>
+                <span id="event-count"></span>
+              </header>
+              <div id="event-list" class="mark-list"></div>
+            </section>
             <div class="timeline-wrap" id="timeline-wrap">
               <div id="timeline-loupe" class="timeline-loupe" hidden>
                 <div class="loupe-head">
@@ -203,19 +231,28 @@
               </div>
               <canvas id="timeline" aria-label="Recording timeline"></canvas>
               <div class="transport">
-                <button type="button" id="prev-event" title="Previous event (Shift+Left)">|◀</button>
-                <button type="button" id="prev-frame" title="Previous frame (Left)">◀</button>
-                <button type="button" id="play" title="Play or pause (Space)">▶</button>
-                <button type="button" id="next-frame" title="Next frame (Right)">▶</button>
-                <button type="button" id="next-event" title="Next event (Shift+Right)">▶|</button>
-                <span class="readout" id="time-readout">0.000</span>
-                <span class="readout dim" id="frame-readout"></span>
-                <span class="spacer"></span>
+                <div class="transport-play">
+                  <div class="skip-group" aria-label="Fault step">
+                    <button type="button" id="prev-event" title="Previous fault (Shift+Left)" aria-label="Previous fault">|◀</button>
+                    <span id="fault-count" class="fault-count">0 faults</span>
+                    <button type="button" id="next-event" title="Next fault (Shift+Right)" aria-label="Next fault">▶|</button>
+                  </div>
+                  <div class="skip-group" aria-label="Frame step">
+                    <span class="skip-label">Frame</span>
+                    <button type="button" id="prev-frame" title="Previous frame (Left)" aria-label="Previous frame"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2h1.4v8H2zM10 2L4.6 6 10 10z"/></svg></button>
+                    <button type="button" id="play" title="Play or pause (Space)">▶</button>
+                    <button type="button" id="next-frame" title="Next frame (Right)" aria-label="Next frame"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l5.4 4L2 10zM8.6 2H10v8H8.6z"/></svg></button>
+                  </div>
+                  <span class="readout" id="time-readout">0.000</span>
+                  <span class="readout dim" id="frame-readout"></span>
+                </div>
+                <div class="transport-view">
                 <span class="readout dim" id="span-readout" title="Visible window span"></span>
                 <span class="readout dim cursor-read" id="cursor-read"></span>
+                <button type="button" id="y-scale" title="Vertical scale: the visible window, or each signal across the whole log">Window</button>
                 <div class="mode-group" id="lane-mode-group" role="radiogroup" aria-label="Track layout mode">
-                  <button type="button" id="lane-mode-overlay" role="radio" aria-checked="true" data-lane-mode="overlay" title="Overlay analog signals on one track (L to cycle)">Overlay</button>
-                  <button type="button" id="lane-mode-split" role="radio" aria-checked="false" data-lane-mode="split" title="Split each signal onto its own track (L to cycle)">Split</button>
+                  <button type="button" id="lane-mode-overlay" role="radio" aria-checked="false" data-lane-mode="overlay" title="Overlay analog signals on one track (L to cycle)">Overlay</button>
+                  <button type="button" id="lane-mode-split" role="radio" aria-checked="true" data-lane-mode="split" title="Split each signal onto its own track (L to cycle)">Split</button>
                   <button type="button" id="lane-mode-grouped" role="radio" aria-checked="false" data-lane-mode="grouped" title="Group signals by unit / message or custom T1/T2 tracks (L to cycle)">Group</button>
                 </div>
                 <button type="button" id="lane-loupe" class="loupe-toggle" title="Toggle hover lane magnifier (V)"><i class="toggle-dot" aria-hidden="true"></i><span>Loupe</span></button>
@@ -226,6 +263,7 @@
                   <button type="button" id="rate-down" title="Slow down playback (< or Shift+R)" aria-label="Slow down playback">‹</button>
                   <button type="button" id="rate" title="Playback speed — click to reset to 1×, scroll or use < / >">1×</button>
                   <button type="button" id="rate-up" title="Speed up playback (> or R)" aria-label="Speed up playback">›</button>
+                </div>
                 </div>
               </div>
             </div>

@@ -14,12 +14,23 @@ use crate::scan::{LogFormat, Rec, RecKind, ScanHints, Scanner};
 use std::collections::{HashMap, HashSet};
 
 const MAX_EVENTS: usize = 5_000;
+const MAX_FAULTS: usize = 256;
+const FAULT_BURST_US: u64 = 1_000_000;
 const MAX_WARNINGS: usize = 32;
 
 /// Optional observer fed every accepted `(t_us, id, channel, extended, dlc, decoded)`
 /// frame during `scan_framed` so `loom-judge` and `inspect_log` can collect
 /// per-frame data in the same pass that builds the index.
 pub(crate) type FrameTap<'a> = &'a mut dyn FnMut(u64, u32, u8, bool, u8, &[(usize, f64)]);
+
+/// A run of the same fault label. Repeated error frames inside one second
+/// stay one mark, so a burst does not push a later DTC out of the index.
+#[derive(Debug, Clone)]
+pub(crate) struct FaultBurst {
+    pub t_us: u64,
+    pub label: String,
+    pub count: u32,
+}
 
 pub(super) struct Built {
     pub(super) hints: ScanHints,
@@ -33,6 +44,7 @@ pub(super) struct Built {
     pub(super) t_start_us: u64,
     pub(super) t_end_us: u64,
     pub(super) events: Vec<(u64, String)>,
+    pub(super) faults: Vec<FaultBurst>,
     pub(super) integrity_events: Vec<IntegrityEvent>,
     pub(super) skipped: u64,
     /// Records kept at the previous time after a small step back.
@@ -65,6 +77,7 @@ impl Built {
             t_start_us: 0,
             t_end_us: 0,
             events: Vec::new(),
+            faults: Vec::new(),
             integrity_events: Vec::new(),
             skipped: 0,
             reordered: 0,
@@ -162,6 +175,11 @@ impl IndexedLog {
             t_end_us: built.t_end_us,
             byte_len,
             events: built.events,
+            faults: {
+                let mut faults = built.faults;
+                faults.sort_by_key(|fault| fault.t_us);
+                faults
+            },
             integrity_events: built.integrity_events,
             skipped: built.skipped,
             warnings: built.warnings,
@@ -395,6 +413,90 @@ pub(super) fn note_event(built: &mut Built, t_us: u64, label: &str) {
     } else {
         built.events_truncated = true;
     }
+    if is_fault_label(label) {
+        note_fault(built, t_us, label);
+    }
+}
+
+/// Faults stay addressable after the diary cap. Same-label repeats inside one
+/// second share a count. Past 256 bursts, the oldest burst is dropped.
+fn note_fault(built: &mut Built, t_us: u64, label: &str) {
+    if let Some(last) = built
+        .faults
+        .iter_mut()
+        .rev()
+        .find(|fault| fault.label == label)
+    {
+        let gap = t_us.abs_diff(last.t_us);
+        if gap <= FAULT_BURST_US {
+            last.count = last.count.saturating_add(1);
+            if t_us < last.t_us {
+                last.t_us = t_us;
+            }
+            return;
+        }
+    }
+    if built.faults.len() == MAX_FAULTS {
+        built.faults.remove(0);
+    }
+    built.faults.push(FaultBurst {
+        t_us,
+        label: label.to_string(),
+        count: 1,
+    });
+}
+
+/// Same fault words the deck uses: checksum, bus-off, error frame, DTC, timeout, missing.
+fn is_fault_label(label: &str) -> bool {
+    if !label.bytes().any(|byte| {
+        matches!(
+            byte.to_ascii_lowercase(),
+            b'b' | b'c' | b'd' | b'e' | b'm' | b't'
+        )
+    }) {
+        return false;
+    }
+    let words = fault_words(label);
+    const KEYS: &[&str] = &[
+        "checksum",
+        "busoff",
+        "errorframe",
+        "dtc",
+        "timeout",
+        "missing",
+    ];
+    if words.iter().any(|word| KEYS.contains(&word.as_str())) {
+        return true;
+    }
+    words.windows(2).any(|pair| {
+        let joined = format!("{}{}", pair[0], pair[1]);
+        KEYS.contains(&joined.as_str())
+    })
+}
+
+fn fault_words(label: &str) -> Vec<String> {
+    let chars: Vec<char> = label.chars().collect();
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    for (index, ch) in chars.iter().copied().enumerate() {
+        let prev = index.checked_sub(1).map(|at| chars[at]);
+        let split = matches!(ch, ' ' | '_' | '.' | '@' | '-')
+            || prev.is_some_and(|prev| prev.is_ascii_lowercase() && ch.is_ascii_uppercase());
+        if split {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur).to_ascii_lowercase());
+            }
+            if ch.is_ascii_alphanumeric() {
+                cur.push(ch);
+            }
+        } else if ch.is_ascii_alphanumeric() {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur.to_ascii_lowercase());
+    }
+    words
 }
 
 pub(super) fn note_warn(built: &mut Built, message: String) {
@@ -417,5 +519,49 @@ fn absorb_scanner(built: &mut Built, skipped: u64, warnings: &[String]) {
     }
     for warning in warnings {
         note_warn(built, warning.clone());
+    }
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn empty() -> Built {
+        Built::new(Vec::new(), HashMap::new(), HashMap::new(), HashMap::new())
+    }
+
+    #[test]
+    fn a_fault_after_the_diary_cap_stays_addressable() {
+        let mut built = empty();
+        for i in 0..MAX_EVENTS {
+            note_event(&mut built, i as u64, "Upshift");
+        }
+        note_event(&mut built, 9_000_000, "DTC P0301");
+        assert!(built.events_truncated);
+        assert!(built.events.iter().all(|(_, label)| label == "Upshift"));
+        assert_eq!(built.faults.len(), 1);
+        assert_eq!(built.faults[0].label, "DTC P0301");
+        assert_eq!(built.faults[0].t_us, 9_000_000);
+    }
+
+    #[test]
+    fn repeated_error_frames_collapse_into_one_burst() {
+        let mut built = empty();
+        for i in 0..12 {
+            note_event(&mut built, i * 1_000, "Error frame");
+        }
+        assert_eq!(built.faults.len(), 1);
+        assert_eq!(built.faults[0].count, 12);
+        assert_eq!(built.faults[0].t_us, 0);
+    }
+
+    #[test]
+    fn ordinary_labels_are_not_faults() {
+        let mut built = empty();
+        for label in ["Upshift 1", "Pullaway", "Counter skip", "ABS", "Door open"] {
+            note_event(&mut built, 1, label);
+        }
+        assert!(built.faults.is_empty());
     }
 }

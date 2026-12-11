@@ -117,7 +117,8 @@ export function renderMath(): void {
 }
 
 export function renderTriggers(): void {
-  renderRailList(els.trigList, state.triggers, "Thresholds land on the event lane", (trigger) => {
+  paintTimeoutHint();
+  renderRailList(els.trigList, state.triggers, "Adds a marker on the timeline when the signal crosses this value.", (trigger) => {
     const label = railText("mark-l", `${trigger.signal} ${trigger.op} ${trigger.value}`);
     label.style.flex = "1";
     label.style.padding = "3px 4px";
@@ -601,14 +602,35 @@ async function syncTriggers(change: (current: ThresholdTrigger[]) => ThresholdTr
   );
 }
 
+function showTriggerError(message: string): void {
+  els.trigError.hidden = false;
+  els.trigError.textContent = message;
+  els.trigSignal.setAttribute("aria-invalid", "true");
+  els.trigSignal.focus();
+}
+
+function clearTriggerError(): void {
+  els.trigError.hidden = true;
+  els.trigError.textContent = "";
+  els.trigSignal.removeAttribute("aria-invalid");
+}
+
+function paintTimeoutHint(): void {
+  const factor = Number(els.timeoutFactor.value);
+  const shown = Number.isFinite(factor) ? factor : 2.5;
+  const ms = Math.round(shown * 100);
+  els.timeoutHint.textContent = `Example only: ${shown} × 100 ms is ${ms} ms. A message uses its own cycle time from the map.`;
+}
+
 async function addTrigger(): Promise<void> {
   const signal = els.trigSignal.value.trim();
   const op = els.trigOp.value;
   const value = Number(els.trigValue.value);
   if (!signal || !Number.isFinite(value)) {
-    setError("A trigger needs a signal and a finite level.", "action");
+    showTriggerError("A trigger needs a signal name and a finite threshold.");
     return;
   }
+  clearTriggerError();
   const trigger: ThresholdTrigger = { id: `t-${Date.now().toString(36)}`, signal, op, value };
   await syncTriggers((current) => [...current, trigger]);
 }
@@ -747,5 +769,8 @@ export function bindDeck(): void {
     event.preventDefault();
     void addTrigger();
   });
+  els.trigSignal.addEventListener("input", () => clearTriggerError());
+  els.timeoutFactor.addEventListener("input", () => paintTimeoutHint());
   els.timeoutFactor.addEventListener("change", () => void applyTimeoutFactor());
+  paintTimeoutHint();
 }

@@ -15,7 +15,7 @@ mod sample;
 #[cfg(test)]
 mod test_support;
 
-use crate::dto::{EventDto, SignalDto, Summary};
+use crate::dto::{EventDto, FaultDto, SignalDto, Summary};
 use crate::error::{Error, Result};
 use crate::index::{IndexControl, IndexedLog};
 use crate::map::{SignalMap, TimeoutFactor};
@@ -311,6 +311,15 @@ impl Session {
                 signals
             },
             events,
+            faults: log
+                .faults()
+                .iter()
+                .map(|fault| FaultDto {
+                    t_us: fault.t_us,
+                    label: fault.label.clone(),
+                    count: fault.count,
+                })
+                .collect(),
             skipped_records: log.skipped(),
             warnings: {
                 let mut warnings = Vec::new();

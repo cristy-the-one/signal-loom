@@ -2,7 +2,7 @@ import * as api from "./api";
 import { els } from "./dom";
 import { clamp, errText } from "./format";
 import { nextLaneMode, reorderLaneIds, type LaneMode } from "./lanes";
-import { MIN_SPAN, activeView, duration, markers, windowFor } from "./model";
+import { MIN_SPAN, activeView, duration, faultStep, windowFor } from "./model";
 import { laneAt, laneCenterClientY, laneDropIndexAt, lanePillAt, timeOnPlot } from "./plot";
 import {
   cancelLaneLoupeFetch,
@@ -230,6 +230,27 @@ export function cycleLaneMode(): void {
   setLaneMode(nextLaneMode(state.laneMode));
 }
 
+/** Opens the loupe on the focused lane at the playhead. A second press dismisses it. */
+export function openLoupeAtFocus(): void {
+  if (!state.summary) return;
+  if (state.laneLoupeOpen) {
+    dismissLaneLoupe();
+    return;
+  }
+  const lanes = currentPlotLanes();
+  if (lanes.length === 0) return;
+  state.laneLoupe = true;
+  laneLoupeDismissed = false;
+  cancelLaneLoupeDwell();
+  const focused = state.focusedLane ? lanes.findIndex((lane) => lane.id === state.focusedLane) : -1;
+  const hover = state.hoverLane >= 0 && state.hoverLane < lanes.length ? state.hoverLane : 0;
+  state.hoverLane = focused >= 0 ? focused : hover;
+  state.hoverT = state.playhead;
+  state.laneLoupeOpen = true;
+  setNotice("Loupe is on the focused lane at the playhead. Esc dismisses it. V opens it again.");
+  draw();
+}
+
 export function toggleLaneLoupe(): void {
   state.laneLoupe = !state.laneLoupe;
   if (!state.laneLoupe) {
@@ -269,21 +290,18 @@ export async function stepFrame(direction: "next" | "prev"): Promise<void> {
   }
 }
 
-export function stepEvent(direction: 1 | -1): void {
-  const list = markers();
+export function stepFault(direction: 1 | -1): void {
+  const list = state.summary?.faults ?? [];
   if (list.length === 0) {
-    setNotice("No events or bookmarks in this log.");
+    setNotice("No faults in this log. The Events strip lists the marks this log does contain.");
     return;
   }
-  const hit =
-    direction > 0
-      ? list.find((item) => item.t > state.playhead + 0.5)
-      : [...list].reverse().find((item) => item.t < state.playhead - 0.5);
+  const hit = faultStep(list, state.playhead, direction);
   if (!hit) {
-    setNotice(direction > 0 ? "No later event." : "No earlier event.");
+    setNotice(direction > 0 ? "No later fault." : "No earlier fault.");
     return;
   }
-  scrubTo(hit.t, true);
+  scrubTo(hit.tUs, true);
 }
 
 export function zoom(factor: number, anchor: number | null = null): void {
@@ -362,8 +380,12 @@ function onWheel(event: WheelEvent): void {
 }
 
 export function bindTransport(): void {
-  els.prevEvent.addEventListener("click", () => stepEvent(-1));
-  els.nextEvent.addEventListener("click", () => stepEvent(1));
+  els.prevEvent.addEventListener("click", () => stepFault(-1));
+  els.nextEvent.addEventListener("click", () => stepFault(1));
+  els.faultLine.addEventListener("click", () => {
+    const t = Number(els.faultLine.dataset.t);
+    if (Number.isFinite(t)) scrubTo(t);
+  });
   els.prevFrame.addEventListener("click", () => void stepFrame("prev"));
   els.nextFrame.addEventListener("click", () => void stepFrame("next"));
   els.play.addEventListener("click", togglePlay);
@@ -392,6 +414,12 @@ export function bindTransport(): void {
   );
   els.zoomIn.addEventListener("click", () => zoom(0.7));
   els.zoomOut.addEventListener("click", () => zoom(1.4));
+  els.yScale.addEventListener("click", () => {
+    state.yScale = state.yScale === "window" ? "log" : "window";
+    renderTransport();
+    draw();
+    void refresh();
+  });
   els.zoomAll.addEventListener("click", resetZoom);
 
   let panX = 0;

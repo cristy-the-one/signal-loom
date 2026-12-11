@@ -24,6 +24,13 @@ export function formatTimeForSpan(us: number, spanUs: number): string {
   return `${base}.${micros.toString().padStart(3, "0")}`;
 }
 
+/** The playhead and axis use the same unit the span readout already shows. */
+export function timeWithUnit(us: number, spanUs: number): string {
+  const text = formatTimeForSpan(us, spanUs);
+  if (spanUs >= 1_000_000 && spanUs < 120_000_000) return `${text} s`;
+  return text;
+}
+
 export function formatSpan(us: number): string {
   if (us >= 3_600_000_000) {
     const hrs = Math.floor(us / 3_600_000_000);

@@ -1,6 +1,6 @@
 import * as api from "../api";
 import { els } from "../dom";
-import { LOG_FILTERS, download, onFile, pickPath, pickSavePath, withExtension } from "../files";
+import { LOG_FILTERS, confirmReplaceDeck, download, onFile, pickPath, pickSavePath, withExtension } from "../files";
 import { basename, formatBytes, formatCount } from "../format";
 import { activeView } from "../model";
 import { adoptEdited, adoptSummary } from "../project";
@@ -147,11 +147,20 @@ async function exportRange(kind: "csv" | "slog"): Promise<void> {
   });
 }
 
+function syncCaptureButton(): void {
+  const armed = els.captureArm.checked;
+  els.captureBtn.disabled = !armed;
+  els.captureBtn.title = armed
+    ? "Listen on SocketCAN. This replaces the open log."
+    : "Tick Listen only before capture. The socket is read-only.";
+}
+
 async function captureBus(): Promise<void> {
   if (!els.captureArm.checked) {
     setError("Tick Listen only before a SocketCAN capture. The socket is read-only.", "action");
     return;
   }
+  if (!confirmReplaceDeck("Capture replaces the open log.")) return;
   const iface = els.captureIface.value.trim();
   const durationMs = Math.round(Number(els.captureMs.value));
   await indexThen(`Listening on ${iface}`, () => api.beginCapture(iface, durationMs), (summary) =>
@@ -169,8 +178,8 @@ export function bindDrive(): void {
   els.cursorClear.addEventListener("click", clearCursors);
   els.exportCsv.addEventListener("click", () => void exportRange("csv"));
   els.exportSlog.addEventListener("click", () => void exportRange("slog"));
-  els.captureArm.addEventListener("change", () => {
-    els.captureBtn.disabled = !els.captureArm.checked;
-  });
+  els.captureBlock.hidden = !api.inTauri();
+  syncCaptureButton();
+  els.captureArm.addEventListener("change", () => syncCaptureButton());
   els.captureBtn.addEventListener("click", () => void captureBus());
 }

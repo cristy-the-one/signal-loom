@@ -1,11 +1,11 @@
 import * as api from "./api";
-import { drawBus, drawWidgets, resolveWidgets } from "./gauges";
+import { drawBus, drawWidgets, resolveWidgets, type ResolvedWidget } from "./gauges";
 import { els } from "./dom";
 import { severityOf } from "./family";
-import { formatSpan, formatTimeForSpan, readoutFor } from "./format";
+import { formatSpan, formatTimeForSpan, formatUs, readoutFor } from "./format";
 import { buildLaneSpecs, isChecksumSignal, orderLaneSpecs, resolveTraceStyle } from "./lanes";
 import { parseMath } from "./math-eval";
-import { activeView, baseName, colorFor, compareName, isCompareName, labelForValue, signalNamed } from "./model";
+import { activeView, baseName, colorFor, compareName, faultStep, isCompareName, labelForValue, signalNamed } from "./model";
 import { clusterInteraction } from "./panels/cluster";
 import { syncEventSelection } from "./panels/events";
 import { renderLegend } from "./panels/legend";
@@ -30,18 +30,40 @@ let eventMarksCache: TimelineMark[] = [];
 function eventMarksFor(summary: Summary | null): TimelineMark[] {
   if (!summary) return [];
   if (eventMarksOf === summary) return eventMarksCache;
-  eventMarksCache = summary.events.map((event) => ({
-    t: event.tUs,
-    kind: "event" as const,
-    severity: severityOf(event.label),
-  }));
+  eventMarksCache = [
+    ...summary.events.map((event) => ({
+      t: event.tUs,
+      kind: "event" as const,
+      severity: severityOf(event.label),
+    })),
+    ...(summary.faults ?? []).map((fault) => ({
+      t: fault.tUs,
+      kind: "event" as const,
+      severity: "fault" as const,
+    })),
+  ];
   eventMarksOf = summary;
   return eventMarksCache;
 }
 
+function renderFaultLine(): void {
+  const faults = state.summary?.faults ?? [];
+  if (!state.summary || faults.length === 0) {
+    els.faultLine.hidden = true;
+    return;
+  }
+  const current = faults.find((fault) => Math.abs(fault.tUs - state.playhead) <= 500);
+  const upcoming = faultStep(faults, state.playhead, 1);
+  const hit = current ?? upcoming ?? faults[faults.length - 1];
+  const count = hit.count > 1 ? ` ×${hit.count}` : "";
+  els.faultLine.hidden = false;
+  els.faultLine.dataset.t = String(hit.tUs);
+  els.faultLine.textContent = `${hit.label}${count} at ${formatUs(hit.tUs)}`;
+}
+
 function stageMessage(): string | null {
-  if (!state.summary) return "No log on the deck. Load the synthetic hypercar sample or open a CAN log.";
-  if (state.summary.signals.length === 0) return "No signals yet. Open a JSON signal map to decode frames.";
+  if (!state.summary) return null;
+  if (state.summary.signals.length === 0) return "No signals yet. Open a signal map to decode frames.";
   if (state.plotted.length === 0) return "Select signals to overlay them on the scope.";
   return null;
 }
@@ -70,6 +92,28 @@ export function liveMathValues(): Map<string, number> {
   return out;
 }
 
+function extentsBetween(
+  points: { t: number; v: number }[],
+  t0: number,
+  t1: number,
+): { min: number; max: number } | null {
+  let min = Infinity;
+  let max = -Infinity;
+  let count = 0;
+  for (const point of points) {
+    if (point.t < t0 || point.t > t1 || !Number.isFinite(point.v)) continue;
+    count += 1;
+    if (point.v < min) min = point.v;
+    if (point.v > max) max = point.v;
+  }
+  if (count === 0) return null;
+  if (!(max > min)) {
+    const pad = Math.abs(min) > 1 ? Math.abs(min) * 0.05 : 1;
+    return { min: min - pad, max: min + pad };
+  }
+  return { min, max };
+}
+
 function makeRawTrace(name: string, byName: Map<string, { points: { t: number; v: number }[] }>): Trace {
   const base = baseName(name);
   const series = byName.get(name);
@@ -78,8 +122,16 @@ function makeRawTrace(name: string, byName: Map<string, { points: { t: number; v
   const whole = info?.min == null ? mathRange(base) : null;
   let min = info?.min ?? whole?.min ?? null;
   let max = info?.max ?? whole?.max ?? null;
+  const scalePoints = points.length ? points : (byName.get(base)?.points ?? []);
+  if (state.yScale === "window" && state.summary) {
+    const view = activeView(state.summary);
+    const fitted = extentsBetween(scalePoints, view.t0, view.t1);
+    if (fitted) {
+      min = fitted.min;
+      max = fitted.max;
+    }
+  }
   if (min == null || max == null || max <= min) {
-    const scalePoints = points.length ? points : (byName.get(base)?.points ?? []);
     min = scalePoints.reduce((lo, point) => Math.min(lo, point.v), Infinity);
     max = scalePoints.reduce((hi, point) => Math.max(hi, point.v), -Infinity);
     if (!Number.isFinite(min) || !Number.isFinite(max)) {
@@ -436,25 +488,48 @@ function placeLaneLoupe(
   els.laneLoupeTitle.textContent = hoveredLane.title || "Overlay";
   els.laneLoupe1Tag.textContent = `L1 · ${lvl1.factor}× · ${formatSpan(lvl1.t1 - lvl1.t0)}`;
   els.laneLoupe2Tag.textContent = `L2 · ${lvl2.factor}× · ${formatSpan(lvl2.t1 - lvl2.t0)}`;
+  const refitY = state.yScale === "window";
   drawLaneLoupe(els.laneLoupe1, loupeLane, lvl1, state.hoverT, state.playhead, {
     innerBracket: lvl2,
+    refitY,
   });
   drawLaneLoupe(els.laneLoupe2, loupeLane, lvl2, state.hoverT, state.playhead, {
     showSampleDots: true,
+    refitY,
   });
+}
+
+function renderClusterReadout(widgets: ResolvedWidget[] | null): void {
+  const list = els.clusterReadout;
+  list.replaceChildren();
+  if (!widgets || widgets.length === 0) return;
+  for (const widget of widgets) {
+    const item = document.createElement("li");
+    const unbound = widget.signal == null;
+    const value =
+      widget.enumLabel ?? (widget.value == null || !Number.isFinite(widget.value) ? "n/a" : widget.value.toFixed(widget.decimals));
+    const unit = !unbound && widget.unit ? ` ${widget.unit}` : "";
+    item.textContent = unbound ? `${widget.label}: no signal` : `${widget.label}: ${value}${unit}`;
+    list.append(item);
+  }
 }
 
 /** Paints the stage, gauges, bus strip, timeline, crosshair, transport readouts and legend from the state. */
 export function paint(): void {
   const summary = state.summary;
+  renderFaultLine();
   const message = stageMessage();
   els.stageMsg.hidden = message == null;
   els.stageMsg.textContent = message ?? "";
   const mathVals = liveMathValues();
   // Render the legend first so `#plot` measures its true height when the legend bar toggles visibility.
   renderLegend(mathVals);
-  const { traces, lanes, hasMixedScale } = buildLanes();
-  els.scaleNote.hidden = !hasMixedScale;
+  const { traces, lanes } = buildLanes();
+  els.scaleNote.textContent =
+    state.yScale === "window"
+      ? "Window: each trace fits the visible span"
+      : "Full log: each trace uses its own range";
+  els.scaleNote.hidden = state.laneMode !== "overlay";
   const liveView = summary ? activeView(summary) : state.view;
   drawPlot(
     els.plot,
@@ -477,6 +552,7 @@ export function paint(): void {
     ? resolveWidgets(state.clusterWidgets, state.held, summary.signals, mathVals)
     : null;
   drawWidgets(els.gauges, resolved, clusterInteraction());
+  renderClusterReadout(resolved);
   drawBus(els.bus, state.bus);
   const domain = summary
     ? { t0: summary.tStartUs, t1: summary.tEndUs }

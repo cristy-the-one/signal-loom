@@ -13,6 +13,7 @@ export interface Summary {
   bytes: number;
   signals: SignalInfo[];
   events: LogEvent[];
+  faults: FaultMark[];
   skippedRecords: number;
   warnings: string[];
   /** Cycle times without a frame before a message is marked late. */
@@ -57,6 +58,12 @@ export interface SignalInfo {
 export interface LogEvent {
   tUs: number;
   label: string;
+}
+
+export interface FaultMark {
+  tUs: number;
+  label: string;
+  count: number;
 }
 
 export interface Series {

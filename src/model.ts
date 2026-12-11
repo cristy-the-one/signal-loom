@@ -147,9 +147,15 @@ export function oneSecond(playhead: number, summary: Summary): View {
   return { t0, t1 };
 }
 
-/** Events and bookmarks as times, in order. */
-export function markers(): { t: number }[] {
-  const events = state.summary?.events.map((event) => ({ t: event.tUs })) ?? [];
-  const marks = state.bookmarks.map((mark) => ({ t: mark.tUs }));
-  return [...events, ...marks].sort((a, b) => a.t - b.t);
+/** The next fault strictly after the playhead, or the previous one. Faults are time-sorted. */
+export function faultStep<T extends { tUs: number }>(
+  faults: T[],
+  playhead: number,
+  direction: 1 | -1,
+): T | null {
+  if (direction > 0) return faults.find((item) => item.tUs > playhead + 0.5) ?? null;
+  for (let i = faults.length - 1; i >= 0; i -= 1) {
+    if (faults[i].tUs < playhead - 0.5) return faults[i];
+  }
+  return null;
 }

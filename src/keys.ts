@@ -24,11 +24,11 @@ import {
   resetZoom,
   scrubTo,
   setLaneMode,
-  stepEvent,
+  stepFault,
   stepFrame,
   stepHoverLane,
   stepRate,
-  toggleLaneLoupe,
+  openLoupeAtFocus,
   togglePlay,
   zoom,
   zoomToCursors,
@@ -58,6 +58,32 @@ function focusSignalFilter(): void {
 
 function buildCommands(): CommandItem[] {
   const cmds: CommandItem[] = [
+    {
+      id: "task-faults",
+      title: "Find faults",
+      category: "Tasks",
+      shortcut: ["Shift", "→"],
+      keywords: "dtc checksum timeout error next fault",
+      run: () => stepFault(1),
+    },
+    {
+      id: "task-scale",
+      title: state.yScale === "window" ? "Use full-log scale" : "Scale to the visible window",
+      category: "Tasks",
+      keywords: "explain scale axis overlay split",
+      run: () => {
+        state.yScale = state.yScale === "window" ? "log" : "window";
+        renderChrome();
+        draw();
+      },
+    },
+    {
+      id: "task-compare",
+      title: "Compare a second drive",
+      category: "Tasks",
+      keywords: "compare offset second log",
+      run: () => showTab("drive"),
+    },
     // Navigation & Playback
     {
       id: "play",
@@ -85,19 +111,19 @@ function buildCommands(): CommandItem[] {
     },
     {
       id: "event-next",
-      title: "Next event or bookmark",
+      title: "Next fault",
       category: "Playback & Navigation",
       shortcut: ["Shift", "→"],
-      keywords: "jump fault trigger mark",
-      run: () => stepEvent(1),
+      keywords: "jump fault dtc checksum timeout error",
+      run: () => stepFault(1),
     },
     {
       id: "event-prev",
-      title: "Previous event or bookmark",
+      title: "Previous fault",
       category: "Playback & Navigation",
       shortcut: ["Shift", "←"],
-      keywords: "jump fault trigger mark",
-      run: () => stepEvent(-1),
+      keywords: "jump fault dtc checksum timeout error",
+      run: () => stepFault(-1),
     },
     {
       id: "rate-up",
@@ -144,7 +170,7 @@ function buildCommands(): CommandItem[] {
     },
     {
       id: "center",
-      title: "Center camera on playhead",
+      title: "Center on playhead",
       category: "Playback & Navigation",
       shortcut: ["G"],
       keywords: "follow track recenter cursor",
@@ -170,7 +196,7 @@ function buildCommands(): CommandItem[] {
     },
     {
       id: "pan-left",
-      title: "Pan camera left",
+      title: "Pan timeline left",
       category: "Zoom & Pan",
       shortcut: ["A"],
       keywords: "scroll earlier backward",
@@ -178,7 +204,7 @@ function buildCommands(): CommandItem[] {
     },
     {
       id: "pan-right",
-      title: "Pan camera right",
+      title: "Pan timeline right",
       category: "Zoom & Pan",
       shortcut: ["D"],
       keywords: "scroll later forward",
@@ -259,11 +285,11 @@ function buildCommands(): CommandItem[] {
       : []),
     {
       id: "lane-loupe",
-      title: state.laneLoupe ? "Hide lane hover magnifier" : "Show lane hover magnifier",
+      title: state.laneLoupeOpen ? "Dismiss the loupe" : "Open the loupe on the focused lane",
       category: "Layout & View",
       shortcut: ["V"],
-      keywords: "loupe zoom micro map inspect hover",
-      run: () => toggleLaneLoupe(),
+      keywords: "loupe zoom micro map inspect playhead",
+      run: () => openLoupeAtFocus(),
     },
     {
       id: "lane-loupe-step",
@@ -460,12 +486,22 @@ function buildCommands(): CommandItem[] {
     },
     {
       id: "tab-marks",
-      title: "Show Marks & Events tab",
+      title: "Show Bookmarks tab",
       category: "Panels",
       keywords: "bookmarks dtc faults",
       run: () => {
         peekRail();
         showTab("marks");
+      },
+    },
+    {
+      id: "tab-notes",
+      title: "Show Notes tab",
+      category: "Panels",
+      keywords: "annotation comment",
+      run: () => {
+        peekRail();
+        showTab("notes");
       },
     },
     {
@@ -552,6 +588,11 @@ function onKey(event: KeyboardEvent): void {
   }
 
   if (event.key === "Escape") {
+    if (!els.decodeMenu.hidden) {
+      els.decodeMenu.hidden = true;
+      els.btnDecode.setAttribute("aria-expanded", "false");
+      return;
+    }
     if (!els.widgetEditor.hidden || !els.colorMenu.hidden || !els.styleMenu.hidden) return;
     if (state.laneLoupeOpen) {
       dismissLaneLoupe();
@@ -633,7 +674,7 @@ function onKey(event: KeyboardEvent): void {
   }
   if (!mod && !event.shiftKey && lower === "v") {
     event.preventDefault();
-    toggleLaneLoupe();
+    openLoupeAtFocus();
     return;
   }
   if (!mod && (event.key === "+" || event.code === "NumpadAdd")) {
@@ -705,7 +746,7 @@ function onKey(event: KeyboardEvent): void {
   if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
     event.preventDefault();
     const dir = event.key === "ArrowRight" ? 1 : -1;
-    if (event.shiftKey) stepEvent(dir as 1 | -1);
+    if (event.shiftKey) stepFault(dir as 1 | -1);
     else void stepFrame(dir > 0 ? "next" : "prev");
     return;
   }

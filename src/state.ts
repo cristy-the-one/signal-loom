@@ -50,6 +50,8 @@ interface State {
   laneOrder: string[];
   /** Scope track layout: single overlay, split per-signal tracks, or grouped tracks. */
   laneMode: LaneMode;
+  /** Vertical scale: the visible window, or each signal's full-log range. */
+  yScale: "window" | "log";
   /** Manual signal -> track group number (`1..N`) overrides used in `grouped` mode. */
   signalLanes: Record<string, number>;
   /** Per-signal scope visualization style override (`auto`, `step`, `line`, `area`, `state`, `flag`, `heat`). */
@@ -115,7 +117,8 @@ export const state: State = {
   solo: null,
   focusedLane: null,
   laneOrder: [],
-  laneMode: "overlay",
+  laneMode: "split",
+  yScale: "window",
   signalLanes: {},
   signalStyles: {},
   signalColors: {},
@@ -128,7 +131,7 @@ export const state: State = {
   hoverX: 0,
   hoverY: 0,
   hoverLane: -1,
-  laneLoupe: true,
+  laneLoupe: false,
   laneLoupeOpen: false,
   cursorA: null,
   cursorB: null,

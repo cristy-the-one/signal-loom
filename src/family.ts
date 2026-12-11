@@ -52,3 +52,10 @@ export function severityColor(kind: Severity): string {
   if (kind === "warn") return AMBER;
   return SKY;
 }
+
+/** Fault covers a warning, and a warning covers info, when several events share one lane pixel. */
+export function severityRank(kind: Severity): number {
+  if (kind === "fault") return 2;
+  if (kind === "warn") return 1;
+  return 0;
+}

@@ -22,6 +22,8 @@ pub struct Summary {
     pub bytes: u64,
     pub signals: Vec<SignalDto>,
     pub events: Vec<EventDto>,
+    /// Fault bursts for the whole log, including ones past the event-list cap.
+    pub faults: Vec<FaultDto>,
     pub skipped_records: u64,
     pub warnings: Vec<String>,
 }
@@ -68,6 +70,14 @@ pub struct SignalDto {
 pub struct EventDto {
     pub t_us: u64,
     pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaultDto {
+    pub t_us: u64,
+    pub label: String,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]

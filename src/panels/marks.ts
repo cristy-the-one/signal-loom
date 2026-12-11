@@ -6,7 +6,7 @@ import type { Bookmark, Note } from "../types";
 import { railButton, railText, renderRailList } from "./rail-list";
 
 export function renderMarks(): void {
-  renderRailList(els.markList, state.bookmarks, "B drops a mark at the playhead", (mark) => ({
+  renderRailList(els.markList, state.bookmarks, "B drops a bookmark at the playhead", (mark) => ({
     main: railButton(
       [
         railText("mark-dot", ""),
@@ -40,7 +40,7 @@ export function renderNotes(): void {
 
 export function addBookmark(label?: string): void {
   if (!state.summary) return;
-  const text = (label ?? els.markLabel.value).trim() || `Mark ${state.bookmarks.length + 1}`;
+  const text = (label ?? els.markLabel.value).trim() || `Bookmark ${state.bookmarks.length + 1}`;
   const mark: Bookmark = {
     id: `m-${Date.now().toString(36)}-${state.bookmarks.length + 1}`,
     tUs: Math.round(state.playhead),

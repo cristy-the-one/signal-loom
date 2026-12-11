@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { familyColor, severityColor, severityOf } from "./family";
+import { familyColor, severityColor, severityOf, severityRank } from "./family";
 import { TRACE_COLORS } from "./plot";
 import { AMBER, CORAL, CYAN, GREEN, LIME, PINK, RED, SKY, VIOLET, YELLOW } from "./theme";
 
@@ -57,5 +57,12 @@ describe("severityColor", () => {
     expect(severityColor("fault")).toBe(RED);
     expect(severityColor("warn")).toBe(AMBER);
     expect(severityColor("info")).toBe(SKY);
+  });
+});
+
+describe("severityRank", () => {
+  it("lets a fault cover a warning and a warning cover info", () => {
+    expect(severityRank("fault")).toBeGreaterThan(severityRank("warn"));
+    expect(severityRank("warn")).toBeGreaterThan(severityRank("info"));
   });
 });

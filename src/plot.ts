@@ -1,5 +1,5 @@
 import { eachTick, fitCanvas, roundRect } from "./canvas";
-import { clamp, formatReading, formatTimeForSpan, formatValue, type Readout } from "./format";
+import { clamp, formatReading, timeWithUnit, formatValue, type Readout } from "./format";
 import { isRibbonStyle } from "./lanes";
 import {
   AMBER,
@@ -247,6 +247,22 @@ export function computeLaneLoupeWindows(
   return [make(4, 40), make(16, 10)];
 }
 
+function refitTraceY(trace: Trace): Trace {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const point of trace.points) {
+    if (!Number.isFinite(point.v)) continue;
+    if (point.v < min) min = point.v;
+    if (point.v > max) max = point.v;
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return trace;
+  if (!(max > min)) {
+    const pad = Math.abs(min) > 1 ? Math.abs(min) * 0.05 : 1;
+    return { ...trace, min: min - pad, max: min + pad };
+  }
+  return { ...trace, min, max };
+}
+
 function slicePointsForWindow(points: Point[], t0: number, t1: number): Point[] {
   if (points.length === 0) return [];
   // Find the latest sample at or before t0 so step/line continuity enters cleanly from the left edge.
@@ -277,7 +293,7 @@ export function drawLaneLoupe(
   win: { t0: number; t1: number },
   focusT: number,
   playhead: number,
-  options?: { innerBracket?: { t0: number; t1: number }; showSampleDots?: boolean },
+  options?: { innerBracket?: { t0: number; t1: number }; showSampleDots?: boolean; refitY?: boolean },
 ): void {
   const fitted = fitCanvas(canvas);
   if (!fitted) return;
@@ -325,13 +341,18 @@ export function drawLaneLoupe(
     ctx.strokeRect(bx0 + 0.5, padTop + 0.5, Math.max(1, bw - 1), Math.max(1, plotH - 1));
   }
 
-  // Slice traces to the magnified window while keeping each trace's stable lane Y-scale,
-  // so sliding horizontally never causes vertical Y-scale jumps and L1/L2 match the main plot 1:1.
+  // Slice traces to this tier. Window scale refits Y to those samples; full-log scale
+  // keeps the lane's range so a horizontal slide does not jump the axis.
   const slicedTraces = lane.traces.map((t) => ({
     ...t,
     dimmed: false,
     points: slicePointsForWindow(t.points, win.t0, win.t1),
   }));
+  const drawn = options?.refitY ? slicedTraces.map(refitTraceY) : slicedTraces;
+  const scalePool = drawn.filter((trace) => !trace.muted);
+  const scaleFrom = scalePool.length > 0 ? scalePool : drawn;
+  const yMin = scaleFrom.length ? Math.min(...scaleFrom.map((trace) => trace.min)) : lane.scaleMin;
+  const yMax = scaleFrom.length ? Math.max(...scaleFrom.map((trace) => trace.max)) : lane.scaleMax;
 
   ctx.save();
   ctx.beginPath();
@@ -342,14 +363,14 @@ export function drawLaneLoupe(
     const count = slicedTraces.length;
     const subGap = count > 1 ? 2 : 0;
     const subH = Math.max(10, (plotH - subGap * (count - 1)) / count);
-    slicedTraces.forEach((trace, idx) => {
+    drawn.forEach((trace, idx) => {
       drawTrace(ctx, trace, win, plotW, padTop + idx * (subH + subGap), subH, padX, false);
     });
   } else {
-    for (const trace of slicedTraces) {
+    for (const trace of drawn) {
       if (trace.muted) drawTrace(ctx, trace, win, plotW, padTop, plotH, padX, false);
     }
-    for (const trace of slicedTraces) {
+    for (const trace of drawn) {
       if (!trace.muted) {
         drawTrace(ctx, trace, win, plotW, padTop, plotH, padX, Boolean(options?.showSampleDots));
       }
@@ -363,9 +384,9 @@ export function drawLaneLoupe(
     ctx.textAlign = "right";
     ctx.fillStyle = "rgba(155, 175, 190, 0.85)";
     ctx.textBaseline = "top";
-    ctx.fillText(formatValue(lane.scaleMax), padX + plotW - 2, padTop + 1);
+    ctx.fillText(formatValue(yMax), padX + plotW - 2, padTop + 1);
     ctx.textBaseline = "bottom";
-    ctx.fillText(formatValue(lane.scaleMin), padX + plotW - 2, padTop + plotH - 1);
+    ctx.fillText(formatValue(yMin), padX + plotW - 2, padTop + plotH - 1);
   }
 
   // Playhead line if inside the magnified window
@@ -390,7 +411,7 @@ export function drawLaneLoupe(
     ctx.lineTo(fx + 0.5, padTop + plotH);
     ctx.stroke();
     ctx.setLineDash([]);
-    for (const trace of slicedTraces) {
+    for (const trace of drawn) {
       if (trace.muted) continue;
       const value = heldValue(trace.points, focusT);
       if (value == null) continue;
@@ -408,9 +429,9 @@ export function drawLaneLoupe(
   ctx.fillStyle = TEXT_MUTED;
   ctx.textBaseline = "bottom";
   ctx.textAlign = "left";
-  ctx.fillText(formatTimeForSpan(win.t0, span), padX, h - 1);
+  ctx.fillText(timeWithUnit(win.t0, span), padX, h - 1);
   ctx.textAlign = "right";
-  ctx.fillText(formatTimeForSpan(win.t1, span), padX + plotW, h - 1);
+  ctx.fillText(timeWithUnit(win.t1, span), padX + plotW, h - 1);
 }
 
 /** Insertion slot (`0..lanes.length`) for a vertical lane drag at `clientY`. */
@@ -734,7 +755,7 @@ export function drawPlot(
   ctx.textBaseline = "top";
   eachTick(view.t0, view.t1, (t) => {
     const x = xOf(t);
-    ctx.fillText(formatTimeForSpan(t, span), x + 4, PAD.top + plotH + 4);
+    ctx.fillText(timeWithUnit(t, span), x + 4, PAD.top + plotH + 4);
   });
 }
 

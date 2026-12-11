@@ -103,7 +103,11 @@ function startSignalPointerDrag(signalName: string, downEvent: PointerEvent): vo
 /** Must match `.sig { height }` in styles.css. */
 const SIG_ROW_HEIGHT = 38;
 
-let sigVirtual: VirtualList<SignalInfo> | null = null;
+type SigRow =
+  | { kind: "group"; key: string; title: string; names: string[] }
+  | { kind: "signal"; signal: SignalInfo };
+
+let sigVirtual: VirtualList<SigRow> | null = null;
 let cachedSummary: Summary | null = null;
 let cachedOrdered: SignalInfo[] = [];
 let cachedHaystack: string[] = [];
@@ -178,6 +182,7 @@ function buildSignalRow(signal: SignalInfo): HTMLElement {
     }
     state.dirty = true;
     renderDirty();
+    renderSignals();
     draw();
     void refresh();
     void refreshOverview();
@@ -214,16 +219,85 @@ function buildSignalRow(signal: SignalInfo): HTMLElement {
   return row;
 }
 
-function syncSignalRow(el: HTMLElement, signal: SignalInfo): void {
+function groupRows(signals: SignalInfo[]): SigRow[] {
+  const rows: SigRow[] = [];
+  let key = "";
+  let group: Extract<SigRow, { kind: "group" }> | null = null;
+  for (const signal of signals) {
+    const next = `${signal.channel ?? 0}:${signal.messageId ?? "x"}:${signal.messageName}`;
+    if (next !== key || group == null) {
+      key = next;
+      const id = signal.messageId == null ? "" : hexId(signal.messageId);
+      const title = [id, signal.messageName || "Unmapped"].filter(Boolean).join(" ");
+      group = { kind: "group", key, title, names: [] };
+      rows.push(group);
+    }
+    group.names.push(signal.name);
+    rows.push({ kind: "signal", signal });
+  }
+  return rows;
+}
+
+function plotNames(names: string[], on: boolean): void {
+  const next = on
+    ? [...state.plotted, ...names.filter((name) => !state.plotted.includes(name))]
+    : state.plotted.filter((name) => !names.includes(name));
+  setPlotted(next);
+  state.dirty = true;
+  renderDirty();
+  renderSignals();
+  draw();
+  void refresh();
+  void refreshOverview();
+}
+
+function buildGroupRow(row: Extract<SigRow, { kind: "group" }>): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "sig sig-group";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.title = `Plot every signal on ${row.title}`;
+  input.setAttribute("aria-label", `Plot every signal on ${row.title}`);
+  input.addEventListener("change", () => {
+    const names = (el.dataset.names ?? "").split("\u001f").filter(Boolean);
+    plotNames(names, input.checked);
+  });
+  const copy = document.createElement("span");
+  copy.className = "sig-copy";
+  const name = document.createElement("span");
+  name.className = "sig-name";
+  name.textContent = row.title;
+  copy.append(name);
+  el.append(input, copy);
+  return el;
+}
+
+function syncSignalRow(el: HTMLElement, item: SigRow): void {
+  if (item.kind === "group") {
+    const input = el.querySelector("input");
+    if (!input) return;
+    el.dataset.names = item.names.join("\u001f");
+    input.title = `Plot every signal on ${item.title}`;
+    input.setAttribute("aria-label", `Plot every signal on ${item.title}`);
+    const on = item.names.filter((name) => state.plotted.includes(name)).length;
+    input.checked = item.names.length > 0 && on === item.names.length;
+    input.indeterminate = on > 0 && on < item.names.length;
+    return;
+  }
+  const signal = item.signal;
   const input = el.querySelector("input");
   if (input) input.checked = state.plotted.includes(signal.name);
   const swatch = el.querySelector<HTMLElement>(".swatch");
   if (swatch) swatch.style.background = colorFor(signal.name);
 }
 
-function virtualList(): VirtualList<SignalInfo> {
-  sigVirtual ??= createVirtualList<SignalInfo>(els.sigList, SIG_ROW_HEIGHT, buildSignalRow, syncSignalRow);
+function virtualList(): VirtualList<SigRow> {
+  sigVirtual ??= createVirtualList<SigRow>(els.sigList, SIG_ROW_HEIGHT, buildListRow, syncSignalRow);
   return sigVirtual;
+}
+
+function buildListRow(item: SigRow): HTMLElement {
+  return item.kind === "group" ? buildGroupRow(item) : buildSignalRow(item.signal);
 }
 
 export function renderSignals(): void {
@@ -255,8 +329,14 @@ export function renderSignals(): void {
       ? `${formatCount(visible.length)} / ${formatCount(summary.signals.length)}`
       : formatCount(summary.signals.length);
 
-  const emptyText = summary.signals.length === 0 ? "No decoded signals" : "No signals match";
-  virtualList().setItems(visible, emptyText);
+  els.sigClear.hidden = q.length === 0;
+  const emptyText =
+    summary.signals.length === 0
+      ? "No decoded signals"
+      : q
+        ? `No signals match “${state.filter.trim()}”.`
+        : "No signals match";
+  virtualList().setItems(groupRows(visible), emptyText);
 }
 
 export function setRailCollapsed(collapsed: boolean, markDirty = true): void {
@@ -320,6 +400,13 @@ export function toggleClusterStrip(): void {
 }
 
 export function bindSignals(): void {
+  els.sigClear.addEventListener("click", () => {
+    els.sigFilter.value = "";
+    state.filter = "";
+    els.sigList.scrollTop = 0;
+    renderSignals();
+    els.sigFilter.focus();
+  });
   els.sigFilter.addEventListener("input", () => {
     state.filter = els.sigFilter.value;
     renderSignals();

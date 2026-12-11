@@ -3,7 +3,7 @@ import { els } from "./dom";
 import { basename, errText } from "./format";
 import { adoptEdited, adoptSummary, applyProject, currentView } from "./project";
 import { renderChrome, state } from "./state";
-import { indexThen, setError, withBusy, withProjectIndex } from "./status";
+import { indexThen, setError, setNotice, withBusy, withProjectIndex } from "./status";
 
 export interface FileFilter {
   name: string;
@@ -77,8 +77,28 @@ export function mapChannel(): number {
   return Math.min(255, Math.round(value));
 }
 
+/**
+ * A new log replaces the open deck. `action` is the question.
+ * When the deck is clean, only an action that always replaces (capture) asks.
+ */
+export function confirmReplaceDeck(action = "Replace it?"): boolean {
+  if (!state.summary) return true;
+  const marks = state.bookmarks.length;
+  const notes = state.notes.length;
+  const clean = !state.dirty && marks === 0 && notes === 0;
+  if (clean && action === "Replace it?") return true;
+  const parts = [
+    state.dirty ? "unsaved changes" : "",
+    marks === 1 ? "1 bookmark" : marks > 1 ? `${marks} bookmarks` : "",
+    notes === 1 ? "1 note" : notes > 1 ? `${notes} notes` : "",
+  ].filter(Boolean);
+  const lead = parts.length > 0 ? `This deck has ${parts.join(" and ")}. ` : "";
+  return window.confirm(`${lead}${action}`);
+}
+
 /** Indexes in the background, then adopts the result as a new log or as an edit to the current one. */
 function indexInto(label: string, start: () => Promise<void>, as: "fresh" | "edit"): Promise<void> {
+  if (as === "fresh" && !confirmReplaceDeck()) return Promise.resolve();
   return indexThen(label, start, (summary) => {
     if (as === "fresh") adoptSummary(summary, "fresh");
     else adoptEdited(summary);
@@ -87,6 +107,7 @@ function indexInto(label: string, start: () => Promise<void>, as: "fresh" | "edi
 
 /** Opens a project in the background, then applies it. `path` is where it was saved, null for an upload. */
 async function openProjectJob(label: string, start: () => Promise<void>, path: string | null): Promise<void> {
+  if (!confirmReplaceDeck()) return;
   try {
     applyProject(await withProjectIndex(label, start), path);
   } catch (err) {
@@ -95,6 +116,7 @@ async function openProjectJob(label: string, start: () => Promise<void>, path: s
 }
 
 export async function loadSample(): Promise<void> {
+  if (!confirmReplaceDeck()) return;
   await withBusy("Indexing cluster sample", async () => {
     adoptSummary(await api.openSample(), "fresh");
   });
@@ -139,10 +161,13 @@ export async function saveProject(asNew: boolean): Promise<void> {
   }
   const view = currentView();
   if (!api.inTauri()) {
+    const name = basename(state.projectPath ?? "session.loom");
     await withBusy("Saving project", async () => {
-      download(`${basename(state.projectPath ?? "session.loom")}`, await api.projectJson(view));
+      download(name, await api.projectJson(view));
+      if (!state.projectPath) state.projectPath = name;
       state.dirty = false;
       renderChrome();
+      setNotice(`Saved ${name}.`, { kind: "save" });
     });
     return;
   }
@@ -155,6 +180,7 @@ export async function saveProject(asNew: boolean): Promise<void> {
     state.projectPath = target;
     state.dirty = false;
     renderChrome();
+    setNotice(`Saved ${basename(target)}.`, { kind: "save" });
   });
 }
 
@@ -252,6 +278,19 @@ async function ingestPaths(paths: string[]): Promise<void> {
 export function bindFiles(): void {
   els.btnSample.addEventListener("click", () => void loadSample());
   els.btnOpen.addEventListener("click", () => void openLog());
+  els.emptySample.addEventListener("click", () => void loadSample());
+  els.emptyOpen.addEventListener("click", () => void openLog());
+  els.btnDecode.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = els.decodeMenu.hidden;
+    els.decodeMenu.hidden = !open;
+    els.btnDecode.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  document.addEventListener("click", (event) => {
+    if (els.actionLog.contains(event.target as Node)) return;
+    els.decodeMenu.hidden = true;
+    els.btnDecode.setAttribute("aria-expanded", "false");
+  });
   els.btnMap.addEventListener("click", () => void openMap());
   els.btnAddMap.addEventListener("click", () => void addMap());
   els.btnProject.addEventListener("click", () => void openProject());

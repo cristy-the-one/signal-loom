@@ -26,22 +26,38 @@ export function clearError(owner?: ErrorOwner): void {
   paintErrors();
 }
 
-let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+export interface NoticeAction {
+  label: string;
+  run: () => void;
+}
 
-/** A short message that is not an error, such as a saved export or the end of the log. It clears itself. */
-export function setNotice(message: string): void {
-  els.notice.textContent = message;
+/** A status line under the header. It stays until the next notice, a click, or a matching clear. */
+export function setNotice(message: string, options?: { kind?: string; action?: NoticeAction }): void {
+  els.notice.replaceChildren(document.createTextNode(message));
+  if (options?.kind) els.notice.dataset.kind = options.kind;
+  else delete els.notice.dataset.kind;
+  if (options?.action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = options.action.label;
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      options.action?.run();
+      clearNotice();
+    });
+    els.notice.append(button);
+  }
   els.notice.hidden = false;
-  clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => {
-    els.notice.hidden = true;
-    els.notice.textContent = "";
-  }, 3200);
+}
+
+export function clearNotice(): void {
+  els.notice.replaceChildren();
+  els.notice.hidden = true;
+  delete els.notice.dataset.kind;
 }
 
 export function paintBusy(label?: string): void {
   const active = state.busy > 0;
-  els.viewport.classList.toggle("is-busy", active);
   els.veil.hidden = !active;
   if (label) els.veilLabel.textContent = label;
   if (!active) {

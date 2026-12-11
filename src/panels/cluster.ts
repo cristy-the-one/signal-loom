@@ -19,8 +19,6 @@ import { setNotice } from "../status";
 import type { ClusterWidget, LampOp, WidgetKind } from "../types";
 
 const MAX_WIDGETS = 32;
-/** Idle timeout before an unaccepted add/modify gadget popover auto-cancels. */
-const EDITOR_IDLE_MS = 15_000;
 
 let hoverIndex = -1;
 let editingId: string | null = null;
@@ -28,7 +26,6 @@ let editingIsNew = false;
 let editSnapshot: { widgets: ClusterWidget[]; customized: boolean; dirty: boolean } | null = null;
 let editorIdleTimer = 0;
 let editorTickTimer = 0;
-let editorDeadline = 0;
 let dragIndex = -1;
 let dropIndex: number | null = null;
 let scrollX = 0;
@@ -38,7 +35,6 @@ function clearEditorTimeout(): void {
   window.clearInterval(editorTickTimer);
   editorIdleTimer = 0;
   editorTickTimer = 0;
-  editorDeadline = 0;
   els.widgetTimeoutText.hidden = true;
   els.widgetTimeoutText.textContent = "";
   els.widgetTimeoutBar.style.transition = "none";
@@ -46,32 +42,8 @@ function clearEditorTimeout(): void {
 }
 
 function resetEditorTimeout(): void {
-  if (!editingId || els.widgetEditor.hidden) return;
+  // Esc and a click outside close the editor. It does not close on a timer.
   clearEditorTimeout();
-  editorDeadline = Date.now() + EDITOR_IDLE_MS;
-  // Restart smooth linear progress bar countdown
-  els.widgetTimeoutBar.style.transition = "none";
-  els.widgetTimeoutBar.style.width = "100%";
-  void els.widgetTimeoutBar.offsetWidth;
-  els.widgetTimeoutBar.style.transition = `width ${EDITOR_IDLE_MS}ms linear`;
-  els.widgetTimeoutBar.style.width = "0%";
-
-  editorTickTimer = window.setInterval(() => {
-    const leftMs = editorDeadline - Date.now();
-    if (leftMs <= 5_000 && leftMs > 0) {
-      els.widgetTimeoutText.hidden = false;
-      els.widgetTimeoutText.textContent = `${Math.ceil(leftMs / 1000)}s`;
-    } else {
-      els.widgetTimeoutText.hidden = true;
-    }
-  }, 250);
-
-  editorIdleTimer = window.setTimeout(() => {
-    const msg = editingIsNew
-      ? "Timed out — cancelled adding gadget."
-      : "Timed out — reverted gadget changes.";
-    cancelWidgetEditor(msg);
-  }, EDITOR_IDLE_MS);
 }
 
 /** Current interactive overlay state for `drawWidgets` in `plot-view.ts`. */
@@ -201,7 +173,7 @@ export function closeWidgetEditor(): void {
   draw();
 }
 
-/** Cancel the current edit session (Esc, outside click, ×, or idle timeout): removes a brand-new draft, or reverts edits. */
+/** Cancel the current edit session (Esc, outside click, or ×): removes a brand-new draft, or reverts edits. */
 export function cancelWidgetEditor(notice?: string): void {
   if (!editingId) return;
   clearEditorTimeout();
@@ -481,6 +453,12 @@ function removeEditingWidget(): void {
 }
 
 function resetCluster(): void {
+  if (!window.confirm("Restore the default cluster gadgets?")) return;
+  const previous = {
+    widgets: state.clusterWidgets.map((widget) => ({ ...widget })),
+    customized: state.clusterCustomized,
+    cluster: { ...state.cluster },
+  };
   closeWidgetEditor();
   scrollX = 0;
   state.cluster = {};
@@ -489,7 +467,19 @@ function resetCluster(): void {
   state.dirty = true;
   renderChrome();
   draw();
-  setNotice("Cluster restored to default layout.");
+  setNotice("Cluster restored to the default layout.", {
+    action: {
+      label: "Undo",
+      run: () => {
+        state.clusterWidgets = previous.widgets;
+        state.clusterCustomized = previous.customized;
+        state.cluster = previous.cluster;
+        state.dirty = true;
+        renderChrome();
+        draw();
+      },
+    },
+  });
 }
 
 export function bindCluster(): void {
