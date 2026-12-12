@@ -3,6 +3,7 @@ export interface Summary {
   logPath: string | null;
   mapLabel: string | null;
   mapPath: string | null;
+  mapFiles?: [string, number][];
   format: string;
   frameCount: number;
   eventCount: number;

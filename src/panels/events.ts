@@ -28,7 +28,7 @@ function currentEventIndex(events: readonly LogEvent[], playhead: number): numbe
 function buildEventRow(event: LogEvent): HTMLElement {
   const button = document.createElement("button");
   button.type = "button";
-  const severity = severityOf(event.label);
+  const severity = "count" in event ? "fault" : severityOf(event.label);
   button.className = `event-row ${severity}`;
   const dot = document.createElement("span");
   dot.className = `event-dot ${severity}`;
@@ -77,16 +77,23 @@ export function syncEventSelection(): void {
 }
 
 export function renderEvents(): void {
-  const events = state.summary?.events ?? [];
+  const logged = state.summary?.events ?? [];
+  const faults = state.summary?.faults ?? [];
+  const keys = new Set(faults.map((fault) => `${fault.tUs}:${fault.label}`));
+  const all = faults.length
+    ? [...logged.filter((event) => !keys.has(`${event.tUs}:${event.label}`)), ...faults].sort((a, b) => a.tUs - b.tUs)
+    : logged;
+  const filter = els.eventFilter.value;
+  const events = filter === "all" ? all : all.filter((event) => ("count" in event ? "fault" : severityOf(event.label)) === filter);
   currentEvents = events;
   lastScrolledIndex = -1;
   const truncated = state.summary?.eventsTruncated ?? false;
-  const emptyText = truncated ? "Event list truncated" : "This log has no events.";
-  const total = Math.max(state.summary?.eventCount ?? events.length, events.length);
-  const footer = truncated ? `Showing ${formatCount(events.length)} of ${formatCount(total)}` : "";
-  els.eventCount.textContent = truncated
+  const emptyText = all.length ? "No events match this filter." : truncated ? "Event list truncated" : "This log has no events.";
+  const total = (state.summary?.eventCount ?? logged.length) + all.length - logged.length;
+  const footer = truncated ? `Indexed ${formatCount(all.length)} of ${formatCount(total)}` : "";
+  els.eventCount.textContent = filter !== "all" ? `${formatCount(events.length)} / ${formatCount(all.length)}` : truncated
     ? `${formatCount(events.length)} of ${formatCount(total)}`
-    : `${formatCount(events.length)} events`;
+    : `${formatCount(events.length)}`;
   els.eventCount.title = "The highlighted row is the event at the playhead. The list scrolls.";
   virtualList().setItems(events, emptyText, footer);
   syncEventSelection();

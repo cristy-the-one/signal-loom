@@ -64,6 +64,15 @@ fn begin_open_log(state: State<'_, AppState>, path: String) -> Result<(), Error>
 }
 
 #[tauri::command(async)]
+fn begin_reopen_recording(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    maps: Vec<(PathBuf, u8)>,
+) -> Result<(), Error> {
+    state.begin(move |session, control| session.reopen_recording(&path, &maps, Some(control)))
+}
+
+#[tauri::command(async)]
 fn begin_open_map(state: State<'_, AppState>, path: String) -> Result<(), Error> {
     state.begin(move |session, control| {
         session
@@ -89,6 +98,15 @@ fn index_progress(state: State<'_, AppState>) -> Result<IndexStatus, Error> {
 #[tauri::command(async)]
 fn cancel_index(state: State<'_, AppState>) -> Result<IndexStatus, Error> {
     state.cancel()
+}
+
+#[tauri::command(async)]
+fn preview_math(
+    state: State<'_, AppState>,
+    expr: String,
+    query: Query,
+) -> Result<loom_core::SeriesDto, Error> {
+    state.read_session(|session| session.preview_math(expr, query))
 }
 
 #[tauri::command(async)]
@@ -283,11 +301,13 @@ pub fn run() {
             get_summary,
             judge_request,
             begin_open_log,
+            begin_reopen_recording,
             begin_open_map,
             begin_add_map,
             index_progress,
             cancel_index,
             query_series,
+            preview_math,
             values_at,
             frame_at,
             step_frame,

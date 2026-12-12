@@ -5,6 +5,7 @@ import {
   evalLamp,
   layoutWidgets,
   readingsFrom,
+  recordingWidgets,
   resolveWidgets,
   serializeClusterWidgets,
   slotAt,
@@ -30,6 +31,15 @@ function signal(partial: Partial<SignalInfo> & Pick<SignalInfo, "name">): Signal
 function reading(name: string, value: number): ValueRead {
   return { name, unit: "", value };
 }
+
+describe("recordingWidgets", () => {
+  it("retains matching presets and fills only with other recorded signals", () => {
+    const signals = ["Torque", "VehicleSpeed", "EngineRPM", "FrameCounter"].map((name) => signal({ name }));
+    signals.push(signal({ name: "OilTemp", min: null, max: null }));
+    const widgets = recordingWidgets(signals);
+    expect(resolveWidgets(widgets, [], signals).map((w) => w.signal)).toEqual(["VehicleSpeed", "EngineRPM", "Torque"]);
+  });
+});
 
 describe("slotSpec", () => {
   it("returns the slot's sample defaults", () => {

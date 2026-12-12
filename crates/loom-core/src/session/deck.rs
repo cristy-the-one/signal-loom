@@ -335,6 +335,23 @@ mod tests {
     use crate::project::TriggerOp;
 
     #[test]
+    fn preview_uses_plot_filters_without_modifying_the_saved_channel() {
+        let session = math_session(&[("Saved", "A - B")]);
+        let before = math_points(&session, "Saved", 0, 1000);
+        let query = Query {
+            t0_us: 0,
+            t1_us: 9_000,
+            max_points: 1000,
+            signals: vec![],
+            include_compare: false,
+        };
+        let draft = session.preview_math("lp(A, 0.5)".into(), query).unwrap();
+        assert_eq!(draft.points[3].v, 20.5);
+        assert_eq!(math_points(&session, "Saved", 0, 1000), before);
+        assert_eq!(session.deck.math().len(), 1);
+    }
+
+    #[test]
     fn a_plotted_difference_has_the_stats_extremes_at_any_zoom() {
         let session = math_session(&[("Diff", "A - B")]);
         let stats = session.stats("Diff", 0, 9_000).unwrap();

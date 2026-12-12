@@ -11,9 +11,7 @@
       <header class="topbar" id="topbar" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
           <svg class="mark" viewBox="0 0 28 28" aria-hidden="true" data-tauri-drag-region>
-            <rect x="1" y="1" width="26" height="26" rx="3" fill="#12171c" stroke="#2a343d" />
-            <path d="M4 18 L9 11 L14 16 L19 8 L24 13" fill="none" stroke="#3ec6ff" stroke-width="1.6" />
-            <path d="M14 5 V23" stroke="#ff4d2e" stroke-width="1.2" />
+            <path d="M3 16V12 M8.5 22V6 M14 18V10 M19.5 25V3 M25 17V11" stroke="#52e4c3" stroke-width="3.3" stroke-linecap="round"/>
           </svg>
           <div data-tauri-drag-region>
             <div class="word" data-tauri-drag-region>Signal Loom</div>
@@ -27,10 +25,22 @@
         <div class="actions">
           <span class="runtime" id="runtime">Desktop</span>
           <span id="map-fit" class="map-fit" hidden></span>
-          <button type="button" id="btn-sample" class="primary" title="Load the built-in sample">Sample</button>
-          <button type="button" id="btn-open" class="primary" title="Open a log (Ctrl/Cmd+O)">Open</button>
+          <div class="open-group">
+            <button type="button" id="btn-open" class="primary" title="Open a log (Ctrl/Cmd+O)"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6V4h7l3 3h9v3M2 6v14h17l3-10H6L2 20"/></svg>Open log</button>
+            <button type="button" id="open-more" popovertarget="open-options" aria-label="Open a project or sample" title="More ways to open"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+            <div popover id="open-options">
+              <section id="recent-files" hidden>
+                <h3>Reopen</h3>
+                <div id="recent-items"></div>
+                <label><input id="resume-startup" type="checkbox" /> Reopen latest on startup</label>
+                <button type="button" id="forget-recent">Clear recent paths</button>
+              </section>
+              <button type="button" id="btn-project" title="Open a .loom project (Ctrl/Cmd+Shift+O)"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h10l4 4v16H5zM14 2v6h5M9 12h6M9 16h4"/></svg>Open project</button>
+              <button type="button" id="btn-sample" class="primary" title="Load the built-in sample"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Try sample drive</button>
+            </div>
+          </div>
           <div class="action-log" id="action-log" hidden>
-            <button type="button" id="btn-decode" aria-expanded="false" aria-controls="decode-menu">Decode</button>
+            <button type="button" id="btn-decode" aria-expanded="false" aria-controls="decode-menu"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18"/></svg>Decode</button>
             <div id="decode-menu" class="decode-menu" hidden>
               <button type="button" id="btn-map" title="Replace the DBC or signal map">Replace DBC</button>
               <label class="ch-field" title="Channel for an added DBC. 0 applies on every channel.">Channel
@@ -39,7 +49,6 @@
               <button type="button" id="btn-add-map" title="Add another DBC on this channel">Add DBC</button>
             </div>
           </div>
-          <button type="button" id="btn-project" title="Open a .loom project (Ctrl/Cmd+Shift+O)">Project</button>
           <button type="button" id="btn-save" title="Save project (Ctrl/Cmd+S)">Save</button>
           <button type="button" id="btn-help" class="palette-trigger" title="Command palette (Ctrl+K or ?)">Commands</button>
         </div>
@@ -68,11 +77,29 @@
             </header>
             <label class="search">
               <span class="sr">Filter signals</span>
-              <input id="sig-filter" type="search" placeholder="Filter name, unit, message" autocomplete="off" />
-              <button type="button" id="sig-clear" hidden>Clear filter</button>
+              <input id="sig-filter" type="search" placeholder="Search signals, units, IDs" autocomplete="off" />
+              <button type="button" id="sig-clear" aria-label="Clear filter" hidden>&times;</button>
             </label>
+            <div class="signal-filters">
+              <button id="all-signals" aria-pressed="true">All signals</button>
+              <button id="plotted-only" aria-pressed="false">Plotted</button>
+            </div>
             <div id="sig-list" class="sig-list" role="list"></div>
           </section>
+            <section class="event-strip" id="event-strip" aria-label="Events">
+              <header class="rail-head subhead">
+                <h2>Events</h2>
+                <span id="event-count"></span>
+                <select id="event-filter" aria-label="Filter events by severity">
+                  <option value="all">All events</option>
+                  <option value="fault">Faults</option>
+                  <option value="warn">Warnings</option>
+                  <option value="info">Info</option>
+                </select>
+              </header>
+              <button type="button" id="fault-line" class="fault-line" hidden></button>
+              <div id="event-list" class="mark-list"></div>
+            </section>
           <section class="rail-block marks-block">
             <div class="tabs" role="tablist">
               <button type="button" data-tab="marks" class="is-on">Bookmarks</button>
@@ -84,7 +111,7 @@
             <div id="panel-marks">
               <form id="mark-form" class="mark-form">
                 <input id="mark-label" type="text" maxlength="80" placeholder="Bookmark at playhead" />
-                <button type="submit">Add bookmark</button>
+                <button type="submit">Add</button>
               </form>
               <div id="mark-list" class="mark-list"></div>
             </div>
@@ -97,13 +124,16 @@
             </div>
             <div id="panel-math" hidden>
               <div class="math-rail-bar">
-                <button type="button" id="btn-math-new" class="primary-btn">+ New math channel</button>
-                <div class="math-quick-row">
-                  <button type="button" id="math-quick-diff" title="Subtract two signals (A − B)">A − B</button>
-                  <button type="button" id="math-quick-lp" title="Low-pass smooth filter">Smooth</button>
-                  <button type="button" id="math-quick-deriv" title="Rate of change (d/dt)">d/dt</button>
-                  <button type="button" id="math-quick-scale" title="Scale &amp; offset (unit conversion)">Scale</button>
-                </div>
+                <button type="button" id="btn-math-new" class="primary-btn">+ Create channel</button>
+                <details id="math-shortcuts" open>
+                  <summary>Start from a recipe</summary>
+                  <div class="math-quick-row">
+                  <button type="button" id="math-quick-diff" title="Subtract two signals (A − B)"><b>A−B</b> Difference</button>
+                  <button type="button" id="math-quick-lp" title="Low-pass smooth filter"><b>∿</b> Smooth</button>
+                  <button type="button" id="math-quick-deriv" title="Rate of change (d/dt)"><b>d/dt</b> Derivative</button>
+                  <button type="button" id="math-quick-scale" title="Scale &amp; offset (unit conversion)"><b>×k</b> Scale</button>
+                  </div>
+                </details>
               </div>
               <div id="math-list" class="mark-list"></div>
             </div>
@@ -175,13 +205,28 @@
               <canvas id="gauges" aria-label="Cluster gadgets. Click a gadget to customize, or drag to reorder." aria-describedby="cluster-readout"></canvas>
               <ul id="cluster-readout" class="cluster-readout"></ul>
               <div class="cluster-actions">
-                <button type="button" id="btn-cluster-add" title="Add a new gadget to the cluster (+)">Add gadget</button>
+                <button type="button" id="btn-cluster-add" title="Add a new gadget to the cluster (+)">+ Gadget</button>
                 <button type="button" id="btn-cluster-reset" title="Restore default cluster gadgets">Reset</button>
               </div>
             </div>
             <div class="bus-strip">
               <canvas id="bus" aria-label="Bus load and message rate"></canvas>
             </div>
+                <div class="transport-view">
+                <button type="button" id="cluster-toggle" aria-pressed="true" title="Toggle instrument cluster (Shift+G)"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18a10 10 0 1 1 18 0H3zM12 14l4-6"/></svg>Cluster</button>
+                <span class="readout dim" id="span-readout" title="Visible window span"></span>
+
+                <button type="button" id="y-scale" title="Vertical scale: the visible window, or each signal across the whole log">Window</button>
+                <div class="mode-group" id="lane-mode-group" role="radiogroup" aria-label="Track layout mode">
+                  <button type="button" id="lane-mode-overlay" role="radio" aria-checked="false" data-lane-mode="overlay" title="Overlay analog signals on one track (L to cycle)"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14l6-8 8 12 6-8M2 9l6 8 8-11 6 8"/></svg>Overlay</button>
+                  <button type="button" id="lane-mode-split" role="radio" aria-checked="true" data-lane-mode="split" title="Split each signal onto its own track (L to cycle)"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v5H3zM3 14h18v5H3z"/></svg>Split</button>
+                  <button type="button" id="lane-mode-grouped" role="radio" aria-checked="false" data-lane-mode="grouped" title="Group signals by unit / message or custom T1/T2 tracks (L to cycle)"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v6H3zM3 15h18M3 20h18"/></svg>Group</button>
+                </div>
+                <button type="button" id="lane-loupe" class="loupe-toggle" title="Toggle hover lane magnifier (V)"><i class="toggle-dot" aria-hidden="true"></i><span>Loupe</span></button>
+                <button type="button" id="zoom-out" title="Zoom out ([)">−</button>
+                <button type="button" id="zoom-in" title="Zoom in (])">+</button>
+                <button type="button" id="zoom-all" title="Show the whole log (F or double-click plot)">Fit</button>
+                </div>
             <div class="stage" id="stage">
               <div id="legend" class="legend" hidden></div>
               <canvas id="plot" aria-label="Signal overlay"></canvas>
@@ -189,7 +234,6 @@
                 <div id="cross-time"></div>
                 <div id="cross-vals"></div>
               </div>
-              <button type="button" id="fault-line" class="fault-line" hidden></button>
               <div id="lane-loupe-panel" class="lane-loupe-panel" hidden>
                 <div class="lane-loupe-head">
                   <span id="lane-loupe-title" class="lane-loupe-title"></span>
@@ -214,13 +258,6 @@
               </div>
               <p id="stage-msg" class="stage-msg" hidden></p>
             </div>
-            <section class="event-strip" id="event-strip" aria-label="Events">
-              <header class="rail-head subhead">
-                <h2>Events</h2>
-                <span id="event-count"></span>
-              </header>
-              <div id="event-list" class="mark-list"></div>
-            </section>
             <div class="timeline-wrap" id="timeline-wrap">
               <div id="timeline-loupe" class="timeline-loupe" hidden>
                 <div class="loupe-head">
@@ -230,6 +267,7 @@
                 <canvas id="timeline-loupe-canvas" aria-label="Magnified timeline micro-map"></canvas>
               </div>
               <canvas id="timeline" aria-label="Recording timeline"></canvas>
+                <span class="readout dim cursor-read" id="cursor-read"></span>
               <div class="transport">
                 <div class="transport-play">
                   <div class="skip-group" aria-label="Fault step">
@@ -243,27 +281,14 @@
                     <button type="button" id="play" title="Play or pause (Space)">▶</button>
                     <button type="button" id="next-frame" title="Next frame (Right)" aria-label="Next frame"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l5.4 4L2 10zM8.6 2H10v8H8.6z"/></svg></button>
                   </div>
-                  <span class="readout" id="time-readout">0.000</span>
-                  <span class="readout dim" id="frame-readout"></span>
-                </div>
-                <div class="transport-view">
-                <span class="readout dim" id="span-readout" title="Visible window span"></span>
-                <span class="readout dim cursor-read" id="cursor-read"></span>
-                <button type="button" id="y-scale" title="Vertical scale: the visible window, or each signal across the whole log">Window</button>
-                <div class="mode-group" id="lane-mode-group" role="radiogroup" aria-label="Track layout mode">
-                  <button type="button" id="lane-mode-overlay" role="radio" aria-checked="false" data-lane-mode="overlay" title="Overlay analog signals on one track (L to cycle)">Overlay</button>
-                  <button type="button" id="lane-mode-split" role="radio" aria-checked="true" data-lane-mode="split" title="Split each signal onto its own track (L to cycle)">Split</button>
-                  <button type="button" id="lane-mode-grouped" role="radio" aria-checked="false" data-lane-mode="grouped" title="Group signals by unit / message or custom T1/T2 tracks (L to cycle)">Group</button>
-                </div>
-                <button type="button" id="lane-loupe" class="loupe-toggle" title="Toggle hover lane magnifier (V)"><i class="toggle-dot" aria-hidden="true"></i><span>Loupe</span></button>
-                <button type="button" id="zoom-out" title="Zoom out ([)">−</button>
-                <button type="button" id="zoom-in" title="Zoom in (])">+</button>
-                <button type="button" id="zoom-all" title="Show the whole log (F or double-click plot)">All</button>
+                  <button type="button" class="readout" id="time-readout" title="Jump to time">0.000</button>
+                  <input id="jump-time" aria-label="Jump to time in seconds or hours:minutes:seconds" hidden autocomplete="off" />
                 <div class="rate-group">
                   <button type="button" id="rate-down" title="Slow down playback (< or Shift+R)" aria-label="Slow down playback">‹</button>
                   <button type="button" id="rate" title="Playback speed — click to reset to 1×, scroll or use < / >">1×</button>
                   <button type="button" id="rate-up" title="Speed up playback (> or R)" aria-label="Speed up playback">›</button>
                 </div>
+                  <span class="readout dim" id="frame-readout"></span>
                 </div>
               </div>
             </div>
@@ -344,10 +369,11 @@
     </div>
     <div id="style-menu" class="style-menu" hidden></div>
     <div id="color-menu" class="color-menu" hidden></div>
-    <dialog id="math-dialog" class="math-dialog">
+    <dialog id="math-dialog" class="math-dialog" aria-labelledby="math-dialog-title">
       <form id="math-form" method="dialog">
         <header>
-          <h2 id="math-dialog-title">New Math Channel</h2>
+          <span class="fx" aria-hidden="true">&#402;x</span>
+          <h2 id="math-dialog-title">New math channel</h2>
           <button type="button" id="math-close" class="icon-btn" aria-label="Close">×</button>
         </header>
         <div class="math-studio">
@@ -358,36 +384,66 @@
                 <input id="math-name" type="text" maxlength="64" placeholder="e.g. WheelSlip" autocomplete="off" />
               </label>
               <label class="we-mini is-unit">
-                <span>Unit</span>
+                <span>Output unit</span>
                 <input id="math-unit" type="text" maxlength="16" placeholder="km/h, %, °C…" autocomplete="off" />
               </label>
             </div>
             <div class="math-recipe-box">
-              <label class="we-label" for="math-recipe">Guided builder</label>
+              <label class="we-label" for="math-recipe">Recipe</label>
               <select id="math-recipe" aria-label="Formula recipe"></select>
+              <button type="button" id="math-restore" hidden>Restore draft</button>
               <div id="math-recipe-fields" class="math-recipe-fields" hidden></div>
             </div>
             <div class="math-expr-wrap">
               <div class="math-expr-head">
                 <label class="we-label" for="math-expr">Formula</label>
-                <span class="math-expr-tip">Type for autocomplete (Ctrl+Space) or click signals &amp; chips</span>
+                <span class="math-expr-tip">Ctrl + Space for suggestions</span>
               </div>
-              <textarea id="math-expr" rows="3" spellcheck="false" placeholder="e.g. abs(WheelFL - WheelFR) or lp(EngineRPM, 0.2)"></textarea>
+              <textarea id="math-expr" rows="2" spellcheck="false" placeholder="e.g. abs(WheelFL - WheelFR) or lp(EngineRPM, 0.2)"></textarea>
               <div id="math-ac" class="math-ac" hidden></div>
             </div>
             <div class="math-palette">
+              <select id="operator-kind" aria-label="Operator family">
+                <option value="arithmetic">Arithmetic</option>
+                <option value="compare">Compare</option>
+                <option value="logic">Logic</option>
+              </select>
               <div id="math-ops" class="chip-row"></div>
-              <div id="math-fns" class="chip-row"></div>
             </div>
-            <div id="math-preview" class="math-preview">Pick a recipe, click signals, or type a formula.</div>
+            <section class="result-box" aria-label="Formula preview">
+              <div id="math-preview" class="math-preview" role="status"></div>
+              <div id="math-wave" hidden>
+                <svg viewBox="0 0 600 78" preserveAspectRatio="none" aria-hidden="true">
+                  <defs><linearGradient id="wave-fill" x2="0" y2="1">
+                    <stop stop-color="#57e4c4" stop-opacity=".35"/>
+                    <stop offset="1" stop-color="#57e4c4" stop-opacity="0"/>
+                  </linearGradient></defs>
+                  <path fill="url(#wave-fill)"/>
+                  <path fill="none" stroke="#57e4c4" stroke-width="1.7" vector-effect="non-scaling-stroke"/>
+                  <line y1="0" y2="78" stroke="#ff7082"/>
+                </svg>
+                <div id="wave-range"></div>
+              </div>
+            </section>
           </div>
           <aside class="math-sigs">
-            <div class="we-label">Insert signal</div>
-            <input id="math-sig-filter" type="search" placeholder="Search signals…" autocomplete="off" />
+            <div class="insert-switch">
+              <button type="button" id="browse-signals" aria-pressed="true">Signals <span id="math-count"></span></button>
+              <button type="button" id="browse-functions" aria-pressed="false">Functions</button>
+            </div>
+            <input id="math-sig-filter" aria-label="Search signals or functions" type="search" placeholder="Search name, unit or message" autocomplete="off" />
+              <div id="fn-groups" hidden role="group" aria-label="Function category">
+                <button type="button" data-kind="filter" aria-pressed="true">Filters</button>
+                <button type="button" data-kind="math" aria-pressed="false">Math</button>
+                <button type="button" data-kind="logic" aria-pressed="false">Logic</button>
+              </div>
+              <div id="math-fns" hidden></div>
+              <div id="fn-hint" hidden>Select part of the formula to wrap it in a function.</div>
             <div id="math-sig-list" class="math-sig-list"></div>
           </aside>
         </div>
         <footer class="math-footer">
+          <span>Ctrl + Enter to save</span>
           <button type="button" id="math-cancel">Cancel</button>
           <button type="submit" id="math-submit" class="primary-btn">Add channel</button>
         </footer>

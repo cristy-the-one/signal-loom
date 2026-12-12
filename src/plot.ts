@@ -524,7 +524,7 @@ export function drawPlot(
   const { ctx, w, h } = fitted;
   const bg = ctx.createLinearGradient(0, 0, 0, h);
   bg.addColorStop(0, SURFACE);
-  bg.addColorStop(1, "#07090c");
+  bg.addColorStop(1, "#09111c");
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
@@ -647,7 +647,9 @@ export function drawPlot(
         if (trace.muted || trace.dimmed) drawTrace(ctx, trace, view, plotW, laneTop, laneH);
       }
       for (const trace of lane.traces) {
-        if (!trace.muted && !trace.dimmed) drawTrace(ctx, trace, view, plotW, laneTop, laneH);
+        if (!trace.muted && !trace.dimmed) {
+          drawTrace(ctx, trace, view, plotW, laneTop, laneH, PAD.left, false, lane.traces.length === 1);
+        }
       }
     }
     ctx.restore();
@@ -755,7 +757,8 @@ export function drawPlot(
   ctx.textBaseline = "top";
   eachTick(view.t0, view.t1, (t) => {
     const x = xOf(t);
-    ctx.fillText(timeWithUnit(t, span), x + 4, PAD.top + plotH + 4);
+    const text = timeWithUnit(t, span);
+    if (x + 4 + ctx.measureText(text).width <= w) ctx.fillText(text, x + 4, PAD.top + plotH + 4);
   });
 }
 
@@ -823,6 +826,7 @@ function drawTrace(
   laneH: number,
   padLeft = PAD.left,
   showSampleDots = false,
+  shadeStep = false,
 ): void {
   const style = trace.style ?? "step";
   if (style === "state") {
@@ -837,7 +841,7 @@ function drawTrace(
     drawHeatStrip(ctx, trace, view, plotW, laneTop, laneH, padLeft);
     return;
   }
-  drawWaveformTrace(ctx, trace, view, plotW, laneTop, laneH, style, padLeft, showSampleDots);
+  drawWaveformTrace(ctx, trace, view, plotW, laneTop, laneH, style, padLeft, showSampleDots, shadeStep);
 }
 
 function drawWaveformTrace(
@@ -850,6 +854,7 @@ function drawWaveformTrace(
   style: "step" | "line" | "area",
   padLeft = PAD.left,
   showSampleDots = false,
+  shadeStep = false,
 ): void {
   const points = trace.points;
   if (points.length === 0) return;
@@ -878,7 +883,7 @@ function drawWaveformTrace(
     }
   };
 
-  if (style === "area" && !trace.dashed && !trace.muted) {
+  if ((style === "area" || (style === "step" && shadeStep && laneH >= 60)) && !trace.dashed && !trace.muted && !trace.dimmed) {
     const baseVal = trace.min < 0 && trace.max > 0 ? 0 : trace.min;
     const baseY = clamp(yOf(baseVal), laneTop, laneTop + laneH);
     buildPath();
@@ -886,8 +891,11 @@ function drawWaveformTrace(
     ctx.lineTo(xOf(points[0].t), baseY);
     ctx.closePath();
     ctx.save();
-    ctx.fillStyle = trace.color;
-    ctx.globalAlpha = ctx.globalAlpha * (trace.dimmed ? 0.06 : 0.2);
+    const shade = ctx.createLinearGradient(0, laneTop, 0, laneTop + laneH);
+    shade.addColorStop(0, trace.color);
+    shade.addColorStop(1, "transparent");
+    ctx.fillStyle = shade;
+    ctx.globalAlpha *= style === "area" ? 0.42 : 0.16;
     ctx.fill();
     ctx.restore();
   }

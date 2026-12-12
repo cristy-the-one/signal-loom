@@ -21,6 +21,7 @@ pub(super) struct MapSet {
     map: Option<SignalMap>,
     path: Option<PathBuf>,
     sources: Vec<VerdictDbc>,
+    pub(super) files: Vec<(PathBuf, u8)>,
     notes: Vec<String>,
 }
 
@@ -42,6 +43,7 @@ impl MapSet {
             None => Vec::new(),
         };
         Self {
+            files: path.iter().map(|p| (p.clone(), 0)).collect(),
             map,
             path,
             sources,
@@ -93,6 +95,7 @@ impl MapSet {
         self.map = None;
         self.path = None;
         self.sources.clear();
+        self.files.clear();
     }
 
     /// Install `map`, appended to the one in use or replacing it. Signals
@@ -111,6 +114,9 @@ impl MapSet {
                 let notes = map.warnings.clone();
                 existing.append(map, channel);
                 self.sources.push(entry);
+                if let Some(path) = path {
+                    self.files.push((path, channel));
+                }
                 extend_notes(&mut self.notes, &notes);
                 return;
             }
@@ -125,6 +131,7 @@ impl MapSet {
         self.notes = map.warnings.clone();
         self.map = Some(map);
         self.sources = vec![entry];
+        self.files = path.iter().map(|p| (p.clone(), channel)).collect();
         if !append || self.path.is_none() {
             self.path = path;
         }

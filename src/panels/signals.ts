@@ -114,6 +114,7 @@ let cachedHaystack: string[] = [];
 let cachedHousekeepingCount = 0;
 let datalistSummary: Summary | null = null;
 let peekTimer = 0;
+let plottedOnly = false;
 
 function ensureOrdered(summary: Summary): { ordered: SignalInfo[]; haystacks: string[]; housekeepingCount: number } {
   if (cachedSummary === summary) {
@@ -316,16 +317,21 @@ export function renderSignals(): void {
     ? `Showing without ${housekeepingCount} checksum/counter signals — click to show`
     : `Hide ${housekeepingCount} checksum/counter signals`;
 
+  els.plottedOnly.textContent = `Plotted (${state.plotted.length})`;
+  els.plottedOnly.setAttribute("aria-pressed", String(plottedOnly));
+  els.allSignals.setAttribute("aria-pressed", String(!plottedOnly));
   const q = state.filter.trim().toLowerCase();
+  const terms = q.split(/\s+/);
   const visible = ordered.filter((sig, idx) => {
+    if (plottedOnly && !state.plotted.includes(sig.name)) return false;
     if (state.hideHousekeeping && isHousekeepingSignal(sig.name) && !state.plotted.includes(sig.name)) {
       return false;
     }
-    return !q || haystacks[idx].includes(q);
+    return terms.every((term) => haystacks[idx].includes(term));
   });
 
   els.sigCount.textContent =
-    q || state.hideHousekeeping
+    q || plottedOnly || state.hideHousekeeping
       ? `${formatCount(visible.length)} / ${formatCount(summary.signals.length)}`
       : formatCount(summary.signals.length);
 
@@ -335,7 +341,7 @@ export function renderSignals(): void {
       ? "No decoded signals"
       : q
         ? `No signals match “${state.filter.trim()}”.`
-        : "No signals match";
+        : plottedOnly ? "Choose All signals to add a trace." : "No signals match";
   virtualList().setItems(groupRows(visible), emptyText);
 }
 
@@ -387,6 +393,7 @@ export function toggleHousekeeping(): void {
 export function setClusterHidden(hidden: boolean, markDirty = true): void {
   const changed = state.clusterHidden !== hidden;
   state.clusterHidden = hidden;
+  els.clusterToggle.setAttribute("aria-pressed", String(!hidden));
   els.viewportBody.classList.toggle("is-cluster-hidden", hidden);
   if (markDirty && changed) {
     state.dirty = true;
@@ -399,7 +406,21 @@ export function toggleClusterStrip(): void {
   setClusterHidden(!state.clusterHidden, true);
 }
 
+export function resetSignalFilters(): void {
+  plottedOnly = false;
+  els.sigFilter.value = state.filter = "";
+  els.sigList.scrollTop = 0;
+}
+
 export function bindSignals(): void {
+  els.clusterToggle.addEventListener("click", toggleClusterStrip);
+  for (const button of [els.allSignals, els.plottedOnly]) {
+    button.addEventListener("click", () => {
+      plottedOnly = button === els.plottedOnly;
+      els.sigList.scrollTop = 0;
+      renderSignals();
+    });
+  }
   els.sigClear.addEventListener("click", () => {
     els.sigFilter.value = "";
     state.filter = "";
@@ -409,6 +430,7 @@ export function bindSignals(): void {
   });
   els.sigFilter.addEventListener("input", () => {
     state.filter = els.sigFilter.value;
+    els.sigList.scrollTop = 0;
     renderSignals();
   });
   els.sigFilter.addEventListener("blur", () => scheduleHidePeek());

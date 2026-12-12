@@ -1,6 +1,6 @@
 import * as api from "./api";
 import { els } from "./dom";
-import { loadSample, openLog, openProject, saveProject } from "./files";
+import { loadSample, openLog, openProject, recentSources, reopen, saveProject } from "./files";
 import { hasData } from "./model";
 import { bindPalette, closePalette, openPalette, type CommandItem } from "./palette";
 import { addNewWidget } from "./panels/cluster";
@@ -444,6 +444,13 @@ function buildCommands(): CommandItem[] {
     },
 
     // Files & Tabs
+    ...recentSources().map((source): CommandItem => ({
+      id: `reopen-${source.kind}`,
+      title: `Reopen last ${source.kind} - ${source.path.split(/[\\/]/).pop()}`,
+      category: "Files",
+      keywords: "recent resume restore previous dbc asc",
+      run: () => void reopen(source),
+    })),
     {
       id: "open-log",
       title: "Open CAN / telemetry log",

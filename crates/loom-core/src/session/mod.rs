@@ -168,6 +168,21 @@ impl Session {
         self.open_path_inner(path, false, control)
     }
 
+    /// Reopen with exactly the original decoder stack. Commit only after
+    /// every file has loaded and indexing has completed without cancellation.
+    pub fn reopen_recording(
+        &mut self,
+        path: &Path,
+        maps: &[(PathBuf, u8)],
+        control: Option<&IndexControl>,
+    ) -> Result<()> {
+        let mut next = Self::new();
+        next.preload_maps(maps)?;
+        next.open_path_keeping_map_controlled(path, control)?;
+        *self = next;
+        Ok(())
+    }
+
     fn open_path_inner(
         &mut self,
         path: &Path,
@@ -275,6 +290,13 @@ impl Session {
             map_label: uses_map
                 .then(|| self.maps.map().map(|map| map.name.clone()))
                 .flatten(),
+            map_files: self
+                .maps
+                .files
+                .iter()
+                .filter(|_| uses_map)
+                .map(|(path, ch)| (path.display().to_string(), *ch))
+                .collect(),
             map_path: uses_map
                 .then(|| self.maps.path().map(|path| path.display().to_string()))
                 .flatten(),

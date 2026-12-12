@@ -6,11 +6,17 @@ The heavy work stays in Rust. The window is a frameless Tauri 2 shell. The UI is
 
 ## Screenshots
 
-Desktop layout at 1440×900, using the synthetic 10-minute hypercar lap (`fixtures/hypercar_lap.slog` with `fixtures/hypercar_lap.dbc`). That recording is generated, not a capture from a vehicle.
+The synthetic 10-minute hypercar lap at 4:58, with the three plotted signals in Split mode.
 
-![Full workspace at 4:58 braking off the top-speed straight in Group track mode, with customizable cluster gauges, frosted draggable lane titles, semantic State and Flag ribbons, 3-position Overlay/Split/Group selector, Loupe toggle, and signal-colored hex frame readout.](docs/screenshots/deck-mid-drive.png)
+![Signal Loom workspace with the Math panel and event navigator open](docs/screenshots/deck-mid-drive.png)
 
-The instrument deck mid-drive in **Group** mode: customizable gauges and telltales follow the playhead, analog signals stack cleanly above compact **State** (`GearActual`) and **Flag** (`ShiftActive`) ribbons, and the transport shows the zero-jitter colored raw CAN payload alongside the 3-position `Overlay | Split | Group` selector, `Loupe` toggle, and `0.1×–16×` playback speed controls.
+Use **Plotted** to isolate the channels on the scope. Search terms can combine a message, signal name, unit or CAN ID. Choose **Faults** in Events to review faults. Click the time beside Play to jump to seconds or a timestamp such as `4:58.080125`. Enter applies the jump and Escape cancels it.
+
+### Reopen on desktop
+
+Use the arrow beside **Open log** to open a project, try the sample or reopen recent files. The app remembers the last successfully opened or saved project and the last recording separately. Recording history includes the ordered DBC or JSON files and channel assignments. Reopening a recording starts a fresh workspace. Save a project to retain your edits.
+
+The latest entry reopens at startup by default. Turn off **Reopen latest on startup** to start with the sample. **Clear recent paths** forgets both entries without touching the files. If automatic reopening fails, the app pauses it and keeps the entry for a manual retry. Browser uploads do not give the app reusable local paths.
 
 ![2-level lazy hover lane magnifier showing 4× and 16× zoomed-in waveforms docked away from the cursor readout.](docs/screenshots/lane-magnifier-loupe.png)
 
@@ -20,9 +26,11 @@ The **2-level Hover Lane Magnifier** (`L1 · 4×` with a cyan bracket + `L2 · 1
 
 Click any cluster gadget (or press `+`, or drag a signal directly from the Signals list onto the cluster strip) to customize style (`Dial`, `Bar`, `Digit`, `Readout`, `Lamp`), scaling, `WARN` glow thresholds, lamp conditions, and custom colors (`Enter` accepts; `Esc`, outside click, or 15 s of inactivity cancels). Click any color square in the legend or signal list to pick from 14 presets, choose any custom hex color, or reset to `Auto`.
 
-![Math Channel Studio with guided recipes, operator and filter chips, searchable signal sidebar, and live playhead preview.](docs/screenshots/math-studio.png)
+![Math Channel Studio showing a low-pass formula, function browser and waveform preview](docs/screenshots/math-studio.png)
 
-**Math Channel Studio** (`Shift+M`): pick from 16 guided automotive recipes or write custom formulas (`lp`, `sma`, `deriv`, `delta`, `integ`, `abs`, `clamp`, `if`, trig, comparisons) with inline autocomplete (`Ctrl+Space`), searchable signals showing live values, and real-time playhead preview.
+**Math Channel Studio** (`Shift+M`) pauses playback while you work. Choose a recipe or type a formula. Select part of a formula and click a function to wrap the selection. Search **Functions** by operation or description, or press `Ctrl+Space` for completions. Manual edits detach the recipe. **Restore draft** recovers your expression after trying a recipe.
+
+The waveform uses the Rust plot evaluator for the visible window. The preview is downsampled and its extrema describe the displayed samples. Use the main plot and cursor statistics for detailed measurements. Press `Ctrl+Enter` to save.
 
 ![Fuzzy Command and Shortcut Palette opened with Ctrl+K.](docs/screenshots/command-palette.png)
 
@@ -69,7 +77,7 @@ The same UI can run against a localhost copy of the indexer. This is for layout 
 npm run dev:preview
 ```
 
-Vite serves on `127.0.0.1:43127` (or `LOOM_UI_PORT`) and proxies `/api` to `loom-serve` on `127.0.0.1:43128` (or `LOOM_ENGINE_PORT`). The page shows a **Browser preview** badge. File open uses the browser file picker; the bytes are indexed by the local Rust process. To pre-open a local multi-gigabyte recording or `.loom` project directly from disk without browser upload limits, pass `--log` (with optional repeatable `--dbc FILE[@CHANNEL]`) or `--project` to `loom-serve`:
+Vite serves on `127.0.0.1:43127` (or `LOOM_UI_PORT`) and proxies `/api` to `loom-serve` on `127.0.0.1:43128` (or `LOOM_ENGINE_PORT`). File open uses the browser file picker; the bytes are indexed by the local Rust process. To pre-open a local multi-gigabyte recording or `.loom` project directly from disk without browser upload limits, pass `--log` (with optional repeatable `--dbc FILE[@CHANNEL]`) or `--project` to `loom-serve`:
 
 ```bash
 cargo run -p loom-serve --release -- --log drive.blf --dbc powertrain.dbc@1 --dbc chassis.dbc@2
@@ -93,7 +101,7 @@ loom-judge --log drive.blf --dbc vehicle.dbc --request - --out - < spec.json
 
 ## What's on the deck
 
-Sample opens `fixtures/hypercar_lap.slog` with `fixtures/hypercar_lap.dbc` when those files are on disk. That is a synthetic 10-minute hybrid drive (urban, several corners, a chicane, a short top-speed straight, a second shorter straight, and a pit), not a capture from a vehicle. Speed is integrated from the torque curve, gear ratio, drag, rolling resistance, mass, a slow grade, and wind. Message ids are invented. The log plants a DTC, a counter skip, a missing ECM cycle, a bus-off burst, and one bad ABS checksum. `fixtures/cluster_drive.slog` is a shorter cluster trace, with `fixtures/cluster.map.json`. `fixtures/demo.loom` points at that shorter trace. `fixtures/decoded_snippet.csv` is a tiny pre-decoded trace.
+**Try sample drive** opens `fixtures/hypercar_lap.slog` with `fixtures/hypercar_lap.dbc` when those files are on disk. That is a synthetic 10-minute hybrid drive (urban, several corners, a chicane, a short top-speed straight, a second shorter straight, and a pit), not a capture from a vehicle. Speed is integrated from the torque curve, gear ratio, drag, rolling resistance, mass, a slow grade, and wind. Message ids are invented. The log plants a DTC, a counter skip, a missing ECM cycle, a bus-off burst, and one bad ABS checksum. `fixtures/cluster_drive.slog` is a shorter cluster trace, with `fixtures/cluster.map.json`. `fixtures/demo.loom` points at that shorter trace. `fixtures/decoded_snippet.csv` is a tiny pre-decoded trace.
 
 `fixtures/hypercar_lap.dbc` is committed. `fixtures/hypercar_lap.slog` is not: the app reads it from disk when it is present and otherwise falls back to the short cluster sample, and the Rust test that checks the lap only needs the generated file. Regenerate it locally, and CI writes it before `cargo test`:
 

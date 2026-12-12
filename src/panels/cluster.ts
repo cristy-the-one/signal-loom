@@ -4,7 +4,7 @@ import {
   WIDGET_COLORS,
   WIDGET_KINDS,
   WIDGET_KIND_LABELS,
-  defaultClusterWidgets,
+  recordingWidgets,
   dropIndexAt,
   layoutWidgets,
   resolveWidgets,
@@ -148,7 +148,7 @@ function currentResolved(): ResolvedWidget[] {
 function clampScroll(resolved: ResolvedWidget[]): void {
   const rect = els.gauges.getBoundingClientRect();
   const { totalWidth } = layoutWidgets(resolved, rect.height || 72, 0);
-  const maxScroll = Math.max(0, totalWidth - Math.max(100, rect.width - 110));
+  const maxScroll = Math.max(0, totalWidth - Math.max(100, rect.width));
   scrollX = Math.max(0, Math.min(scrollX, maxScroll));
 }
 
@@ -408,7 +408,7 @@ export function addNewWidget(kind: WidgetKind = "value"): void {
   const resolved = currentResolved();
   const rect = els.gauges.getBoundingClientRect();
   const { items, totalWidth } = layoutWidgets(resolved, rect.height || 72, 0);
-  const maxScroll = Math.max(0, totalWidth - Math.max(100, rect.width - 110));
+  const maxScroll = Math.max(0, totalWidth - Math.max(100, rect.width));
   scrollX = maxScroll;
   draw();
 
@@ -462,7 +462,7 @@ function resetCluster(): void {
   closeWidgetEditor();
   scrollX = 0;
   state.cluster = {};
-  state.clusterWidgets = defaultClusterWidgets();
+  state.clusterWidgets = recordingWidgets(state.summary?.signals ?? []);
   state.clusterCustomized = false;
   state.dirty = true;
   renderChrome();
@@ -637,7 +637,7 @@ export function bindCluster(): void {
       const resolved = currentResolved();
       const rect = els.gauges.getBoundingClientRect();
       const { totalWidth } = layoutWidgets(resolved, rect.height || 72, 0);
-      if (totalWidth <= rect.width - 110) return;
+      if (totalWidth <= rect.width) return;
       event.preventDefault();
       scrollX += Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
       clampScroll(resolved);

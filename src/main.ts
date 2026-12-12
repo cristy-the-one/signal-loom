@@ -6,11 +6,12 @@ import "@fontsource/ibm-plex-mono/500.css";
 import * as api from "./api";
 import { paintChrome } from "./chrome";
 import { els } from "./dom";
-import { bindFiles, loadSample } from "./files";
+import { bindFiles, loadSample, resumeStartup } from "./files";
 import { bindKeys } from "./keys";
 import { bindCluster } from "./panels/cluster";
 import { bindDeck } from "./panels/deck";
 import { bindDrive } from "./panels/drive";
+import { renderEvents } from "./panels/events";
 import { bindMarks } from "./panels/marks";
 import { bindSignals } from "./panels/signals";
 import { bindTabs } from "./panels/tabs";
@@ -67,6 +68,7 @@ function bind(): void {
   bindKeys();
   bindTabs();
   bindSignals();
+  els.eventFilter.addEventListener("change", renderEvents);
   bindMarks();
   bindDeck();
   bindDrive();
@@ -104,7 +106,7 @@ async function boot(): Promise<void> {
   bind();
   draw();
   if (api.inTauri()) {
-    await loadSample();
+    if (!(await resumeStartup())) await loadSample();
     return;
   }
   let initial: IndexStatus | null = null;

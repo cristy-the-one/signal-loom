@@ -15,16 +15,16 @@ export const RED = "#ff5a45";
 export const SKY = "#7eb6ff";
 
 /** The playhead line. */
-export const PLAYHEAD = "#ff4d2e";
+export const PLAYHEAD = "#ff667a";
 
 /** Text, edges and wells. */
 export const TEXT = "#e7eef3";
-export const TEXT_MUTED = "#8b9aa6";
-export const TEXT_FAINT = "#6d7c88";
+export const TEXT_MUTED = "#9aadc2";
+export const TEXT_FAINT = "#8195ac";
 export const EDGE = "#2a343d";
 export const RULE = "#243039";
 export const WELL = "#0b0f13";
-export const SURFACE = "#12181e";
+export const SURFACE = "#101a28";
 
 export const MONO = "'IBM Plex Mono', ui-monospace, monospace";
 export const SANS = "'IBM Plex Sans', sans-serif";
