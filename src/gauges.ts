@@ -1,4 +1,5 @@
 import { fitCanvas, roundRect } from "./canvas";
+import { isHousekeepingSignal } from "./lanes";
 import { readoutFor } from "./format";
 import {
   AMBER,
@@ -112,6 +113,21 @@ export function defaultClusterWidgets(legacy?: ClusterBindings): ClusterWidget[]
     signal: legacy?.[slot.id] ?? null,
     color: slot.color,
   }));
+}
+
+/** Keep available presets and fill gaps from this recording. */
+export function recordingWidgets(signals: SignalInfo[]): ClusterWidget[] {
+  const available = signals.filter((s) => s.min != null && s.messageName.toLowerCase() !== "math");
+  const preset = resolveWidgets(defaultClusterWidgets(), [], available).filter((r) => r.signal);
+  const used = new Set(preset.map((r) => r.signal));
+  const widgets = preset.map((r) => r.widget);
+  for (const signal of available) {
+    if (widgets.length >= 8) break;
+    if (used.has(signal.name) || isHousekeepingSignal(signal.name)) continue;
+    const widget = smartWidgetForSignal(signal, `auto-${widgets.length}`);
+    widgets.push({ ...widget, kind: "value", label: shortName(signal.name, 15) });
+  }
+  return widgets;
 }
 
 /** Create a clean, smart-typed widget for any dropped or newly added signal. */
@@ -362,20 +378,20 @@ export interface WidgetLayout {
 
 const STRIP_LEFT = 14;
 const WIDGET_GAP = 10;
-const BAR_W = 30;
+const BAR_W = 40;
 const DIGIT_SIZE = 24;
 const LAMP_H = 24;
 
 function widgetWidth(item: ResolvedWidget): number {
   switch (item.widget.kind) {
     case "arc":
-      return 64;
+      return 84;
     case "digit":
       return Math.max(30, Math.min(64, item.label.length * 6 + 10));
     case "bar":
       return item.signal == null ? 72 : Math.max(BAR_W, Math.min(48, item.label.length * 6 + 6));
     case "value":
-      return 86;
+      return 104;
     case "lamp":
       return item.signal == null ? 78 : Math.max(46, Math.min(82, item.label.length * 7 + 16));
   }
@@ -386,10 +402,10 @@ export function layoutWidgets(
   h: number,
   scrollX = 0,
 ): { items: WidgetLayout[]; totalWidth: number } {
-  const cy = Math.min(34, h * 0.46);
-  const radius = Math.min(22, h * 0.32);
+  const cy = Math.min(44, h * 0.46);
+  const radius = Math.min(32, h * 0.32);
   const barY = 12;
-  const barH = Math.max(20, h - 28);
+  const barH = Math.max(20, h - 32);
   let x = STRIP_LEFT - scrollX;
   const items: WidgetLayout[] = [];
   for (let i = 0; i < resolved.length; i += 1) {
@@ -467,8 +483,8 @@ export function drawWidgets(
   if (!fitted) return;
   const { ctx, w, h } = fitted;
   const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, "#161d24");
-  bg.addColorStop(1, "#0c1014");
+  bg.addColorStop(0, "#172434");
+  bg.addColorStop(1, "#101925");
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
   ctx.strokeStyle = "rgba(255,255,255,0.04)";
@@ -587,10 +603,10 @@ const LEGACY_BAR_W = 28;
 const LEGACY_DIGIT = 22;
 
 function legacyBoxes(h: number): Record<SlotId, Box> {
-  const cy = Math.min(34, h * 0.46);
-  const radius = Math.min(22, h * 0.32);
+  const cy = Math.min(44, h * 0.46);
+  const radius = Math.min(32, h * 0.32);
   const barY = 14;
-  const barH = Math.max(20, h - 28);
+  const barH = Math.max(20, h - 32);
   const dial = (cx: number): Box => ({ x: cx - radius - 6, y: cy - radius - 6, w: (radius + 6) * 2, h: radius * 2 + 22 });
   const bar = (x: number): Box => ({ x, y: barY, w: LEGACY_BAR_W, h: barH + 12 });
   const lamp = (index: number): Box => ({ x: LEGACY_LAMP_X + index * LEGACY_LAMP_PITCH, y: h / 2 - 11, w: LEGACY_LAMP_W, h: LEGACY_LAMP_H });
@@ -638,7 +654,20 @@ function arcGauge(
   const start = Math.PI * 0.82;
   const sweep = Math.PI * 1.36;
   ctx.lineCap = "round";
-  ctx.lineWidth = 3.5;
+  if (radius >= 25) {
+    ctx.strokeStyle = "#637386";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 20; i++) {
+      const angle = start + sweep * i / 20;
+      const dx = Math.cos(angle), dy = Math.sin(angle);
+      ctx.moveTo(cx + dx * (radius - 5), cy + dy * (radius - 5));
+      const len = radius - (i % 5 === 0 ? 9 : 6);
+      ctx.lineTo(cx + dx * len, cy + dy * len);
+    }
+    ctx.stroke();
+  }
+  ctx.lineWidth = 4;
   ctx.strokeStyle = "rgba(180, 200, 210, 0.16)";
   ctx.beginPath();
   ctx.arc(cx, cy, radius, start, start + sweep);
@@ -677,7 +706,8 @@ function arcGauge(
   ctx.font = `500 12px ${MONO}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(empty || value == null ? "—" : value.toFixed(decimals), cx, cy + 8);
+  if (radius >= 25) ctx.font = `500 15px ${MONO}`;
+  ctx.fillText(empty || value == null ? "—" : value.toFixed(decimals), cx, cy + 9, radius * 1.65);
   ctx.fillStyle = TEXT_MUTED;
   ctx.font = `9px ${MONO}`;
   ctx.fillText(unit.slice(0, 10), cx, cy + radius + 8);
@@ -785,10 +815,10 @@ function valueCard(
 
   // Top label
   ctx.fillStyle = TEXT_MUTED;
-  ctx.font = `600 9px ${SANS}`;
+  ctx.font = `600 10px ${SANS}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText(label.slice(0, 12), box.x + 8, box.y + 5);
+  ctx.fillText(label.slice(0, 15), box.x + 8, box.y + 5, box.w - 14);
 
   // Main value
   const text =
@@ -798,10 +828,10 @@ function valueCard(
         ? enumLabel.slice(0, 9)
         : value.toFixed(decimals);
   ctx.fillStyle = value == null ? TEXT_FAINT : TEXT;
-  ctx.font = text.length > 7 ? `500 11px ${MONO}` : `600 13px ${MONO}`;
+  ctx.font = text.length > 7 || box.h < 55 ? `500 13px ${MONO}` : `500 19px ${MONO}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillText(text, box.x + 8, box.y + box.h * 0.56);
+  ctx.fillText(text, box.x + 8, box.y + box.h * 0.56, box.w - 16);
 
   // Unit at bottom-right
   if (unit && !enumLabel) {

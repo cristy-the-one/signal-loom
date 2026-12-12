@@ -1,3 +1,14 @@
+/** Parse an absolute recording timestamp, retaining microsecond precision. */
+export function parseTimestamp(text: string): number | null {
+  const match = /^(-)?(?:(?:(\d+):)?(\d+):)?(\d+)(?:\.(\d{1,6}))?$/.exec(text.trim());
+  if (!match) return null;
+  const [, sign, hours, minutes, seconds, fraction = ""] = match;
+  if ((hours && Number(minutes) >= 60) || (minutes && Number(seconds) >= 60)) return null;
+  const whole = Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds);
+  const us = whole * 1_000_000 + Number(fraction.padEnd(6, "0"));
+  return Number.isSafeInteger(us) ? (sign ? -us : us) : null;
+}
+
 export function formatUs(us: number): string {
   const neg = us < 0;
   let rest = Math.abs(Math.round(us));

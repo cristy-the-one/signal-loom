@@ -1,6 +1,8 @@
 import * as api from "../api";
 import { els } from "../dom";
-import { formatValue } from "../format";
+import { clearWave, scheduleWave } from "./math-wave";
+import { togglePlay } from "../transport";
+import { errText, formatValue } from "../format";
 import { MATH_FUNCTIONS, MATH_RECIPES, parseMath, tokenAtCursor, type MathRecipe } from "../math-eval";
 import { hasData } from "../model";
 import { adoptEdited } from "../project";
@@ -10,19 +12,20 @@ import { serialDeck, setError, withBusy } from "../status";
 import type { MathChannel, SignalInfo, ThresholdTrigger } from "../types";
 import { railText, renderRailList } from "./rail-list";
 
-const OPERATORS = [
-  { label: "+", insert: " + " },
-  { label: "−", insert: " - " },
-  { label: "×", insert: " * " },
-  { label: "÷", insert: " / " },
-  { label: "^", insert: " ^ " },
-  { label: "( )", insert: "(|)" },
-  { label: ">", insert: " > " },
-  { label: "<", insert: " < " },
-  { label: "==", insert: " == " },
-  { label: "&&", insert: " && " },
-  { label: "||", insert: " || " },
-];
+const OPERATORS: Record<string, [string, string, string][]> = {
+  arithmetic: [
+    ["+", " + ", "Add"], ["−", " - ", "Subtract"], ["×", " * ", "Multiply"],
+    ["÷", " / ", "Divide"], ["^", " ^ ", "Power"], ["( )", "(|)", "Group selection"],
+  ],
+  compare: [
+    [">", " > ", "Greater than"], ["<", " < ", "Less than"], ["≥", " >= ", "At least"],
+    ["≤", " <= ", "At most"], ["=", " == ", "Equal"], ["≠", " != ", "Not equal"],
+  ],
+  logic: [
+    ["AND", " && ", "Both conditions"], ["OR", " || ", "Either condition"],
+    ["If / else", "if(|, 1, 0)", "Choose between two values"],
+  ],
+};
 
 /** Channel name currently being edited (`null` when creating a new channel). */
 let editingOriginalName: string | null = null;
@@ -30,6 +33,61 @@ let autoFilledName = "";
 let autoFilledUnit = "";
 let acItems: { insert: string; label: string; meta: string; cursorBack?: number }[] = [];
 let acIndex = 0;
+let savedDraft: MathChannel | null = null;
+let functionGroup = "filter";
+let saving = false;
+let hadMath: boolean | undefined;
+
+function detachRecipe(): void {
+  if (!els.mathRecipe.value) return;
+  els.mathRecipe.value = "";
+  renderRecipeControls(null);
+}
+
+function showLibrary(functions: boolean): void {
+  els.browseFunctions.setAttribute("aria-pressed", String(functions));
+  els.browseSignals.setAttribute("aria-pressed", String(!functions));
+  els.mathFns.hidden = els.fnHint.hidden = els.fnGroups.hidden = !functions;
+  els.mathSigList.hidden = functions;
+  els.mathSigFilter.value = "";
+  els.mathSigFilter.placeholder = functions ? "Find a function or operation" : "Find a signal, unit or message";
+  renderLibrary();
+}
+
+function renderLibrary(): void {
+  if (els.mathFns.hidden) {
+    renderEditorSignals();
+    return;
+  }
+  const q = els.mathSigFilter.value.trim().toLowerCase();
+  const exampleSignal = state.plotted.find((name) => !state.math.some((channel) => channel.name === name)) ?? "x";
+  const functions = MATH_FUNCTIONS.filter((fn) =>
+    q ? `${fn.signature} ${fn.desc}`.toLowerCase().includes(q) : fn.category === functionGroup,
+  );
+  for (const button of els.fnGroups.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(!q && button.dataset.kind === functionGroup));
+  }
+  els.mathFns.replaceChildren();
+  els.mathFns.scrollTop = 0;
+  for (const fn of functions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    const signature = document.createElement("strong");
+    signature.textContent = fn.signature;
+    const desc = document.createElement("span");
+    desc.textContent = fn.desc;
+    button.append(signature, desc);
+    const example = () => {
+      els.fnHint.textContent = fn.snippet.replace("|", exampleSignal).replace(/, (?=[,)])/g, ", x");
+    };
+    button.addEventListener("mouseenter", example);
+    button.addEventListener("focus", example);
+    button.addEventListener("click", () => insertAtCaret(fn.snippet));
+    els.mathFns.append(button);
+  }
+  if (!functions.length) els.mathFns.textContent = "No matching functions";
+  els.fnHint.textContent = "Select an expression to wrap it in a function.";
+}
 
 function physicalSignals(): SignalInfo[] {
   return (state.summary?.signals ?? [])
@@ -39,11 +97,14 @@ function physicalSignals(): SignalInfo[] {
 
 export function renderMath(): void {
   const host = els.mathList;
+  const hasMath = state.math.length > 0;
+  if (hadMath !== hasMath) els.mathShortcuts.open = !hasMath;
+  hadMath = hasMath;
   host.replaceChildren();
   if (state.math.length === 0) {
     const note = document.createElement("p");
     note.className = "empty-note";
-    note.textContent = "No derived channels yet. Click + New or pick a recipe above.";
+    note.textContent = "Your new channels will appear here.";
     host.append(note);
     return;
   }
@@ -136,16 +197,13 @@ function insertAtCaret(snippet: string): void {
   const end = input.selectionEnd ?? start;
   const before = input.value.slice(0, start);
   const after = input.value.slice(end);
-  const pipe = snippet.indexOf("|");
-  const clean = pipe >= 0 ? snippet.slice(0, pipe) + snippet.slice(pipe + 1) : snippet;
-
-  // Add subtle space if inserting an identifier right next to another identifier/number
-  const needsLeadSpace =
-    /^[A-Za-z_]/.test(clean) && before.length > 0 && /[A-Za-z0-9_@)]$/.test(before);
-  const prefix = needsLeadSpace ? " " : "";
+  const selected = input.value.slice(start, end);
+  const pipe = snippet.includes("||") ? -1 : snippet.indexOf("|");
+  const clean = pipe >= 0 ? snippet.replace("|", () => selected) : snippet;
+  const prefix = /^[A-Za-z_]/.test(clean) && /[A-Za-z0-9_@)]$/.test(before) ? " " : "";
   input.value = before + prefix + clean + after;
-
-  const caret = start + prefix.length + (pipe >= 0 ? pipe : clean.length);
+  const caret = start + prefix.length + (pipe >= 0 && !selected ? pipe : clean.length);
+  detachRecipe();
   input.focus();
   input.setSelectionRange(caret, caret);
   closeAutocomplete();
@@ -158,11 +216,14 @@ function renderEditorSignals(): void {
   const q = els.mathSigFilter.value.trim().toLowerCase();
   const heldMap = new Map(state.held.map((h) => [h.name, h.value]));
   const signals = physicalSignals();
+  const terms = q.split(/\s+/);
+  els.mathCount.textContent = String(signals.length);
+  host.scrollTop = 0;
 
   let count = 0;
   for (const sig of signals) {
     const hay = `${sig.name} ${sig.unit} ${sig.messageName}`.toLowerCase();
-    if (q && !hay.includes(q)) continue;
+    if (q && !terms.every((term) => hay.includes(term))) continue;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "math-sig-item";
@@ -189,6 +250,12 @@ function renderEditorSignals(): void {
     if (count >= 120) break;
   }
 
+  if (count === 120 && signals.length > count) {
+    const hint = document.createElement("p");
+    hint.className = "empty-note";
+    hint.textContent = "Showing 120 signals. Refine your search to narrow the list.";
+    host.append(hint);
+  }
   if (count === 0) {
     const empty = document.createElement("div");
     empty.className = "picker-empty";
@@ -283,6 +350,10 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
         if (!preferredMessage) preferredMessage = byName.get(anyHit)?.messageName || null;
       }
     }
+    if (!initial && idx === 1 && ["diff", "sum", "avg", "abs_diff", "slip", "hypot"].includes(recipe.id)) {
+      const first = byName.get(selectedSigs[recipe.signals[0].key]);
+      initial = defaultPool.find((n) => !used.has(n) && byName.get(n)?.unit === first?.unit) ?? "";
+    }
     if (!initial) {
       initial = defaultPool.find((n) => !used.has(n)) ?? defaultPool[idx] ?? defaultPool[0] ?? "";
     }
@@ -343,11 +414,14 @@ function renderRecipeControls(recipe: MathRecipe | null): void {
 }
 
 function updateEditorPreview(): void {
+  clearWave();
+  els.mathSubmit.disabled = true;
+  const name = els.mathName.value.trim();
   const expr = els.mathExpr.value.trim();
   const statusEl = els.mathPreview;
   if (!expr) {
     statusEl.className = "math-preview";
-    statusEl.textContent = "Pick a recipe above, click signals on the right, or type a formula.";
+    statusEl.textContent = "Choose a recipe or insert a signal to preview the result.";
     return;
   }
 
@@ -374,17 +448,21 @@ function updateEditorPreview(): void {
     return;
   }
 
-  const heldMap = new Map(state.held.map((h) => [h.name, h.value]));
-  const sample = parsed.evaluate(heldMap);
+  if (name && (physNames.has(name) || (mathNames.has(name) && name !== editingOriginalName))) {
+    statusEl.className = "math-preview is-err";
+    statusEl.textContent = "This name is in use. Choose a unique channel name.";
+    return;
+  }
+  const sample = parsed.stateful ? null : parsed.evaluate(new Map(state.held.map((h) => [h.name, h.value])));
   const unit = els.mathUnit.value.trim();
-  const valStr =
-    sample == null
-      ? "—"
-      : `${formatValue(sample)}${unit ? ` ${unit}` : ""}`;
-  const depsNote = parsed.deps.length ? `Uses: ${parsed.deps.join(", ")}` : "Constant";
-  const filterNote = parsed.stateful ? " · series filter (full value on plot)" : "";
   statusEl.className = "math-preview is-ok";
-  statusEl.textContent = `✓ Playhead preview: ${valStr}  ·  ${depsNote}${filterNote}`;
+  const label = document.createElement("strong");
+  label.textContent = parsed.stateful ? "Series preview" : sample == null ? "No playhead value" : `At playhead   ${formatValue(sample)} ${unit}`;
+  const detail = document.createElement("span");
+  detail.textContent = !name ? "Enter a channel name to save" : parsed.deps.join(", ") || "Constant";
+  statusEl.replaceChildren(label, detail);
+  els.mathSubmit.disabled = saving || !name;
+  if (parsed.deps.length) scheduleWave(expr);
 }
 
 function closeAutocomplete(): void {
@@ -400,6 +478,7 @@ function applyAutocomplete(index: number): void {
   const { start, end } = tokenAtCursor(input.value, input.selectionStart ?? input.value.length);
   const before = input.value.slice(0, start);
   const after = input.value.slice(end);
+  detachRecipe();
   input.value = before + item.insert + after;
   const caret = start + item.insert.length - (item.cursorBack ?? 0);
   input.focus();
@@ -434,6 +513,7 @@ function renderAutocomplete(): void {
     }),
   );
   host.hidden = false;
+  host.children[acIndex]?.scrollIntoView({ block: "nearest" });
 }
 
 function updateAutocomplete(forceAll = false): void {
@@ -480,10 +560,14 @@ function updateAutocomplete(forceAll = false): void {
 }
 
 export function openMathEditor(existing?: MathChannel | null, presetRecipeId?: string): void {
+  if (state.playing) togglePlay();
+  els.mathMain.scrollTop = 0;
+  savedDraft = null;
+  els.mathRestore.hidden = true;
   editingOriginalName = existing ? existing.name : null;
   autoFilledName = "";
   autoFilledUnit = "";
-  els.mathDialogTitle.textContent = existing ? `Edit "${existing.name}"` : "New Math Channel";
+  els.mathDialogTitle.textContent = existing ? `Edit "${existing.name}"` : "New math channel";
   els.mathSubmit.textContent = existing ? "Save changes" : "Add channel";
   els.mathName.value = existing?.name ?? "";
   els.mathUnit.value = existing?.unit ?? "";
@@ -492,7 +576,7 @@ export function openMathEditor(existing?: MathChannel | null, presetRecipeId?: s
   els.mathRecipe.value = presetRecipeId ?? "";
   closeAutocomplete();
 
-  renderEditorSignals();
+  showLibrary(false);
   const recipe = presetRecipeId ? MATH_RECIPES.find((r) => r.id === presetRecipeId) ?? null : null;
   renderRecipeControls(recipe);
   updateEditorPreview();
@@ -511,21 +595,12 @@ async function saveMathFromEditor(): Promise<void> {
     els.mathPreview.textContent = "A math channel needs both a name and an expression.";
     return;
   }
-  const parsed = parseMath(expr);
-  if (!parsed.ok) {
-    els.mathPreview.className = "math-preview is-err";
-    els.mathPreview.textContent = `Syntax: ${parsed.error}`;
-    return;
-  }
-
+  if (saving || els.mathSubmit.disabled) return;
   const prevName = editingOriginalName;
-  const duplicate = state.math.some((c) => c.name === name && c.name !== prevName);
-  if (duplicate) {
-    els.mathPreview.className = "math-preview is-err";
-    els.mathPreview.textContent = `A math channel named "${name}" already exists.`;
-    return;
-  }
-
+  saving = true;
+  els.mathSubmit.disabled = true;
+  els.mathSubmit.textContent = "Saving...";
+  clearWave();
   let saved = false;
   await serialDeck(() =>
     withBusy("Compiling math", async () => {
@@ -541,7 +616,14 @@ async function saveMathFromEditor(): Promise<void> {
         next = [...state.math, { name, unit, expr }];
       }
 
-      const summary = await api.setMath(next);
+      let summary;
+      try {
+        summary = await api.setMath(next);
+      } catch (error) {
+        els.mathPreview.className = "math-preview is-err";
+        els.mathPreview.textContent = errText(error);
+        return;
+      }
       state.math = next;
 
       // Preserve plot state, lane overrides, style overrides, and cluster bindings on rename
@@ -555,6 +637,12 @@ async function saveMathFromEditor(): Promise<void> {
           lanes[name] = lanes[prevName];
           delete lanes[prevName];
           state.signalLanes = lanes;
+        }
+        if (prevName in state.signalColors) {
+          const colors = { ...state.signalColors };
+          colors[name] = colors[prevName];
+          delete colors[prevName];
+          state.signalColors = colors;
         }
         if (prevName in state.signalStyles) {
           const styles = { ...state.signalStyles };
@@ -576,6 +664,9 @@ async function saveMathFromEditor(): Promise<void> {
     }),
   );
 
+  saving = false;
+  els.mathSubmit.disabled = false;
+  els.mathSubmit.textContent = prevName ? "Save changes" : "Add channel";
   if (saved) els.mathDialog.close();
 }
 
@@ -661,7 +752,7 @@ function initMathStudioControls(): void {
   // Populate recipes dropdown
   const blankOpt = document.createElement("option");
   blankOpt.value = "";
-  blankOpt.textContent = "Choose a formula recipe (optional)…";
+  blankOpt.textContent = "Custom formula";
   els.mathRecipe.replaceChildren(
     blankOpt,
     ...MATH_RECIPES.map((r) => {
@@ -672,30 +763,28 @@ function initMathStudioControls(): void {
     }),
   );
 
-  // Operator buttons
-  els.mathOps.replaceChildren(
-    ...OPERATORS.map((op) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "chip-btn";
-      btn.textContent = op.label;
-      btn.addEventListener("click", () => insertAtCaret(op.insert));
-      return btn;
-    }),
-  );
+  const renderOperators = () => {
+    els.mathOps.replaceChildren(...OPERATORS[els.operatorKind.value].map(([label, insert, title]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.title = title;
+      button.textContent = label;
+      button.addEventListener("click", () => insertAtCaret(insert));
+      return button;
+    }));
+  };
+  els.operatorKind.addEventListener("change", renderOperators);
+  renderOperators();
 
-  // Function buttons
-  els.mathFns.replaceChildren(
-    ...MATH_FUNCTIONS.map((fn) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `chip-btn is-${fn.category}`;
-      btn.textContent = fn.name;
-      btn.title = `${fn.signature} — ${fn.desc}`;
-      btn.addEventListener("click", () => insertAtCaret(fn.snippet));
-      return btn;
-    }),
-  );
+  els.browseFunctions.addEventListener("click", () => showLibrary(true));
+  els.browseSignals.addEventListener("click", () => showLibrary(false));
+  for (const button of els.fnGroups.querySelectorAll("button")) {
+    button.addEventListener("click", () => {
+      functionGroup = button.dataset.kind ?? "filter";
+      els.mathSigFilter.value = "";
+      renderLibrary();
+    });
+  }
 }
 
 export function bindDeck(): void {
@@ -710,14 +799,37 @@ export function bindDeck(): void {
   els.mathClose.addEventListener("click", () => els.mathDialog.close());
   els.mathCancel.addEventListener("click", () => els.mathDialog.close());
 
+  els.mathDialog.addEventListener("close", clearWave);
+  els.mathRestore.addEventListener("click", () => {
+    if (!savedDraft) return;
+    detachRecipe();
+    els.mathName.value = savedDraft.name;
+    els.mathExpr.value = savedDraft.expr;
+    els.mathUnit.value = savedDraft.unit;
+    savedDraft = null;
+    els.mathRestore.hidden = true;
+    updateEditorPreview();
+  });
   els.mathRecipe.addEventListener("change", () => {
+    if (els.mathRecipe.value && !savedDraft && els.mathExpr.value) {
+      savedDraft = { name: els.mathName.value, expr: els.mathExpr.value, unit: els.mathUnit.value };
+      els.mathRestore.hidden = false;
+    }
     const recipe = MATH_RECIPES.find((r) => r.id === els.mathRecipe.value) ?? null;
     renderRecipeControls(recipe);
   });
 
-  els.mathSigFilter.addEventListener("input", () => renderEditorSignals());
+  els.mathSigFilter.addEventListener("input", renderLibrary);
+  els.mathSigFilter.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const host = els.mathFns.hidden ? els.mathSigList : els.mathFns;
+    host.querySelector("button")?.click();
+  });
+  els.mathName.addEventListener("input", updateEditorPreview);
   els.mathUnit.addEventListener("input", () => updateEditorPreview());
   els.mathExpr.addEventListener("input", () => {
+    detachRecipe();
     updateEditorPreview();
     updateAutocomplete(false);
   });
@@ -755,12 +867,18 @@ export function bindDeck(): void {
         return;
       }
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-      event.preventDefault();
-      void saveMathFromEditor();
-    }
   });
 
+  els.mathDialog.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!els.mathSubmit.disabled) els.mathForm.requestSubmit();
+    }
+  }, true);
+  els.mathForm.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") event.stopPropagation();
+  });
   els.mathForm.addEventListener("submit", (event) => {
     event.preventDefault();
     void saveMathFromEditor();

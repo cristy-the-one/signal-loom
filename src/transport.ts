@@ -1,6 +1,6 @@
 import * as api from "./api";
 import { els } from "./dom";
-import { clamp, errText } from "./format";
+import { clamp, errText, parseTimestamp } from "./format";
 import { nextLaneMode, reorderLaneIds, type LaneMode } from "./lanes";
 import { MIN_SPAN, activeView, duration, faultStep, windowFor } from "./model";
 import { laneAt, laneCenterClientY, laneDropIndexAt, lanePillAt, timeOnPlot } from "./plot";
@@ -379,7 +379,44 @@ function onWheel(event: WheelEvent): void {
   zoom(factor, anchor);
 }
 
+function bindTimeJump(): void {
+  const jump = els.jumpTime;
+  const closeJump = () => {
+    jump.hidden = true;
+    els.timeReadout.hidden = false;
+    jump.setCustomValidity("");
+  };
+  els.timeReadout.addEventListener("click", () => {
+    if (!state.summary) return;
+    if (state.playing) togglePlay();
+    jump.value = (state.playhead / 1e6).toFixed(6);
+    els.timeReadout.hidden = true;
+    jump.hidden = false;
+    jump.select();
+  });
+  jump.addEventListener("blur", closeJump);
+  jump.addEventListener("input", () => jump.setCustomValidity(""));
+  jump.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" && event.key !== "Enter") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Enter" && state.summary) {
+      const t = parseTimestamp(jump.value);
+      const { tStartUs, tEndUs } = state.summary;
+      if (t == null || t < tStartUs || t > tEndUs) {
+        jump.setCustomValidity("Enter seconds or h:mm:ss.ffffff within the recording (" + tStartUs / 1e6 + " to " + tEndUs / 1e6 + " s)");
+        jump.reportValidity();
+        return;
+      }
+      scrubTo(t);
+    }
+    closeJump();
+    els.timeReadout.focus();
+  });
+}
+
 export function bindTransport(): void {
+  bindTimeJump();
   els.prevEvent.addEventListener("click", () => stepFault(-1));
   els.nextEvent.addEventListener("click", () => stepFault(1));
   els.faultLine.addEventListener("click", () => {

@@ -114,6 +114,10 @@ export async function judge(requestJson: string): Promise<Record<string, unknown
   });
 }
 
+export function beginReopenRecording(path: string, maps: [string, number][]): Promise<void> {
+  return invoke<void>("begin_reopen_recording", { path, maps });
+}
+
 export function beginOpen(path: string): Promise<void> {
   if (inTauri()) return invoke<void>("begin_open_log", { path });
   return http<void>("/api/begin-open", {
@@ -219,6 +223,16 @@ export function openMapJson(json: string): Promise<Summary> {
 function us(n: number): number {
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.round(n);
+}
+
+export function previewMath(expr: string, t0: number, t1: number): Promise<Series> {
+  const query = { t0Us: us(t0), t1Us: us(t1), signals: [], maxPoints: 900 };
+  if (inTauri()) return invoke<Series>("preview_math", { expr, query });
+  return http<Series>("/api/math/preview", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expr, query }),
+  });
 }
 
 export function query(q: Query): Promise<Series[]> {

@@ -12,6 +12,8 @@ pub struct Summary {
     pub log_path: Option<String>,
     pub map_label: Option<String>,
     pub map_path: Option<String>,
+    /// Decoder files in installation order, including per-channel additions.
+    pub map_files: Vec<(String, u8)>,
     pub format: String,
     pub frame_count: u64,
     pub event_count: u64,

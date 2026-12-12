@@ -1,9 +1,9 @@
-import { defaultClusterWidgets, serializeClusterWidgets, type ClusterBindings } from "./gauges";
+import { recordingWidgets, defaultClusterWidgets, serializeClusterWidgets, type ClusterBindings } from "./gauges";
 import { els } from "./dom";
 import { clamp } from "./format";
 import { LANE_MODES, type LaneMode } from "./lanes";
 import { MIN_SPAN, defaultPlotted, duration, hasData } from "./model";
-import { setClusterHidden, setRailCollapsed } from "./panels/signals";
+import { resetSignalFilters, setClusterHidden, setRailCollapsed } from "./panels/signals";
 import { refresh, refreshCursors, refreshOverview } from "./query";
 import { bumpDataGen, renderChrome, state } from "./state";
 import { clearError, setError } from "./status";
@@ -54,6 +54,8 @@ export function adoptSummary(summary: Summary, mode: "fresh" | "keep"): void {
     state.overview = null;
     state.overviewName = null;
     resetDeck();
+    resetSignalFilters();
+    els.eventFilter.value = "all";
   } else {
     state.plotted = state.plotted.filter((name) => summary.signals.some((signal) => signal.name === name));
     if (state.solo && !state.plotted.includes(state.solo)) state.solo = null;
@@ -67,6 +69,7 @@ export function adoptSummary(summary: Summary, mode: "fresh" | "keep"): void {
     state.overview = null;
     state.overviewName = null;
   }
+  if (!state.clusterCustomized) state.clusterWidgets = recordingWidgets(summary.signals);
   clearError("action");
   clearError("query");
   if (mode === "fresh") clearError("project");
@@ -86,6 +89,8 @@ export function adoptEdited(summary: Summary): void {
 export function applyProject(opened: ProjectOpen, path: string | null): void {
   bumpDataGen();
   state.summary = opened.summary;
+  resetSignalFilters();
+  els.eventFilter.value = "all";
   state.bookmarks = opened.project.bookmarks;
   state.playhead = opened.project.view.playheadUs;
   state.viewCenter = null;
@@ -123,8 +128,8 @@ export function applyProject(opened: ProjectOpen, path: string | null): void {
     state.clusterWidgets = (opened.project.clusterWidgets ?? []).map((w) => ({ ...w }));
     state.clusterCustomized = true;
   } else {
-    state.clusterWidgets = defaultClusterWidgets(state.cluster);
     state.clusterCustomized = Object.keys(state.cluster).length > 0;
+    state.clusterWidgets = state.clusterCustomized ? defaultClusterWidgets(state.cluster) : recordingWidgets(opened.summary.signals);
   }
   state.signalStyles = { ...(opened.project.signalStyles ?? {}) };
   state.hideHousekeeping = Boolean(opened.project.hideHousekeeping);

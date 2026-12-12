@@ -6,6 +6,25 @@ use crate::error::Result;
 use crate::index::{QueryWindow, Series};
 
 impl Session {
+    /// Evaluate a draft through the plot pipeline without changing the open deck.
+    pub fn preview_math(&self, expr: String, mut query: Query) -> Result<SeriesDto> {
+        let channel = crate::project::MathChannel {
+            name: "Preview".into(),
+            unit: String::new(),
+            expr,
+        };
+        let compiled = crate::project::compile_math(self.deck.math(), &channel)?;
+        query.max_points = query.max_points.clamp(2, 2048);
+        let series = self
+            .deck
+            .evaluate(self.log()?, &[(&channel, compiled)], &query)?;
+        series
+            .into_iter()
+            .next()
+            .map(series_dto)
+            .ok_or_else(|| crate::error::Error::invalid("No preview available"))
+    }
+
     /// Physical series are bucketed by the index; math channels are evaluated
     /// by the deck (see `Deck::evaluate`) and the compare log's series follow.
     pub fn query(&self, query: &Query) -> Result<Vec<SeriesDto>> {

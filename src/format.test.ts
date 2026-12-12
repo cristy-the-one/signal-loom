@@ -12,9 +12,22 @@ import {
   formatUs,
   formatValue,
   hexId,
+  parseTimestamp,
   readoutFor,
   tickStep,
 } from "./format";
+
+describe("parseTimestamp", () => {
+  it("accepts seconds and clock times down to microseconds", () => {
+    expect(parseTimestamp(" -0.003001 ")).toBe(-3001);
+    expect(parseTimestamp("2:03.4")).toBe(123400000);
+    expect(parseTimestamp("1:02:03.000001")).toBe(3723000001);
+  });
+
+  it.each(["", "2:60", "1:60:00", "1.2345678", "1e2", "999999999999"])("rejects %s", (text) => {
+    expect(parseTimestamp(text)).toBeNull();
+  });
+});
 
 describe("formatUs & formatTimeForSpan", () => {
   it("prints zero and sub-millisecond times as 0.000", () => {

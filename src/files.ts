@@ -3,7 +3,68 @@ import { els } from "./dom";
 import { basename, errText } from "./format";
 import { adoptEdited, adoptSummary, applyProject, currentView } from "./project";
 import { renderChrome, state } from "./state";
-import { indexThen, setError, setNotice, withBusy, withProjectIndex } from "./status";
+import { readHistory, recordingSource, remember, writeHistory, type History, type Source } from "./recent";
+import { indexThen, setError, setNotice, withBusy, withIndex, withProjectIndex } from "./status";
+
+let history: History = api.inTauri() ? readHistory() : { resume: false, items: [] };
+
+function persist(next: History): void {
+  history = next;
+  if (!writeHistory(next)) setNotice("Could not save recent files on this device.");
+}
+
+function rememberFile(source: Source | null): void {
+  if (api.inTauri() && source) persist(remember(history, source));
+}
+
+export function recentSources(): readonly Source[] {
+  return history.items;
+}
+
+export async function reopen(source: Source, startup = false): Promise<boolean> {
+  if (state.busy || !confirmReplaceDeck()) return false;
+  const label = `Reopening ${basename(source.path)}`;
+  try {
+    if (source.kind === "project") {
+      const result = await withProjectIndex(label, () => api.beginProject(source.path));
+      applyProject(result, source.path);
+    } else {
+      const summary = await withIndex(label, () => api.beginReopenRecording(source.path, source.maps));
+      adoptSummary(summary, "fresh");
+    }
+    rememberFile(source);
+    return true;
+  } catch (error) {
+    const cancelled = error instanceof api.ApiError && error.kind === "cancelled";
+    if (startup && !cancelled) persist({ ...history, resume: false });
+    const suffix = startup && !cancelled ? " Automatic reopening is paused. Retry from Open log." : "";
+    setNotice(cancelled ? "Reopening cancelled." : `Could not reopen ${basename(source.path)}. ${errText(error)}${suffix}`);
+    return false;
+  }
+}
+
+export async function resumeStartup(): Promise<boolean> {
+  return history.resume && history.items.length > 0 && reopen(history.items[0], true);
+}
+
+function renderRecent(): void {
+  els.recentFiles.hidden = history.items.length === 0;
+  els.resumeStartup.checked = history.resume;
+  els.recentItems.replaceChildren(...history.items.map((source) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    const name = document.createElement("strong");
+    name.textContent = basename(source.path);
+    const detail = document.createElement("span");
+    const maps = source.kind === "recording" ? source.maps.map(([path, channel]) =>
+      basename(path) + (channel ? ` (ch ${channel})` : "")) : [];
+    detail.textContent = source.kind === "project" ? "Saved project" : maps.join(" + ") || "Recording";
+    button.title = [source.path, ...(source.kind === "recording" ? source.maps.map(([p]) => p) : [])].join("\n");
+    button.append(name, detail);
+    button.addEventListener("click", () => void reopen(source));
+    return button;
+  }));
+}
 
 export interface FileFilter {
   name: string;
@@ -102,6 +163,7 @@ function indexInto(label: string, start: () => Promise<void>, as: "fresh" | "edi
   return indexThen(label, start, (summary) => {
     if (as === "fresh") adoptSummary(summary, "fresh");
     else adoptEdited(summary);
+    rememberFile(recordingSource(summary));
   });
 }
 
@@ -110,6 +172,7 @@ async function openProjectJob(label: string, start: () => Promise<void>, path: s
   if (!confirmReplaceDeck()) return;
   try {
     applyProject(await withProjectIndex(label, start), path);
+    if (path) rememberFile({ kind: "project", path });
   } catch (err) {
     setError(errText(err), "action");
   }
@@ -178,6 +241,7 @@ export async function saveProject(asNew: boolean): Promise<void> {
   await withBusy("Saving project", async () => {
     await api.writeProject(target, view);
     state.projectPath = target;
+    rememberFile({ kind: "project", path: target });
     state.dirty = false;
     renderChrome();
     setNotice(`Saved ${basename(target)}.`, { kind: "save" });
@@ -269,6 +333,11 @@ async function ingestPaths(paths: string[]): Promise<void> {
   }
   const logs = paths.filter((p) => !isMapName(p));
   const maps = paths.filter((p) => isMapName(p));
+  if (logs[0] && maps.length) {
+    const stack: [string, number][] = maps.map((path, i) => [path, i === 0 ? 0 : mapChannel()]);
+    await indexInto(`Decoding ${basename(logs[0])}`, () => api.beginReopenRecording(logs[0], stack), "fresh");
+    return;
+  }
   if (logs[0]) await ingestPath(logs[0]);
   for (let i = 0; i < maps.length; i += 1) {
     await ingestPath(maps[i], i === 0 ? "replace" : "add");
@@ -277,6 +346,18 @@ async function ingestPaths(paths: string[]): Promise<void> {
 
 export function bindFiles(): void {
   els.btnSample.addEventListener("click", () => void loadSample());
+  els.openOptions.addEventListener("beforetoggle", (event) => {
+    if ((event as ToggleEvent).newState !== "open") return;
+    renderRecent();
+    const rect = els.openMore.getBoundingClientRect();
+    els.openOptions.style.top = `${rect.bottom + 7}px`;
+    els.openOptions.style.left = `${Math.max(4, Math.min(rect.right - 252, window.innerWidth - 256))}px`;
+  });
+  els.openOptions.addEventListener("click", (event) => {
+    if ((event.target as Element).closest("button")) els.openOptions.hidePopover();
+  });
+  els.resumeStartup.addEventListener("change", () => persist({ ...history, resume: els.resumeStartup.checked }));
+  els.forgetRecent.addEventListener("click", () => persist({ ...history, items: [] }));
   els.btnOpen.addEventListener("click", () => void openLog());
   els.emptySample.addEventListener("click", () => void loadSample());
   els.emptyOpen.addEventListener("click", () => void openLog());

@@ -3,6 +3,27 @@ use crate::project::ProjectFile;
 use crate::session::Session;
 
 #[test]
+fn reopen_preserves_decoder_order_and_rolls_back_on_missing_files() {
+    let root = fixtures_dir();
+    let path = root.join("cluster_drive.slog");
+    let maps = vec![
+        (root.join("cluster.map.json"), 0),
+        (root.join("hypercar_lap.dbc"), 3),
+    ];
+    let mut session = Session::new();
+    session.reopen_recording(&path, &maps, None).unwrap();
+    let summary = session.summary().unwrap();
+    assert_eq!(summary.map_files.len(), 2);
+    assert_eq!(summary.map_files[1].1, 3);
+    assert_eq!(summary.map_files[0].0, maps[0].0.display().to_string());
+    let missing = vec![(root.join("missing.dbc"), 1)];
+    assert!(session.reopen_recording(&path, &missing, None).is_err());
+    assert_eq!(session.summary().unwrap().map_files, summary.map_files);
+    session.reopen_recording(&path, &[], None).unwrap();
+    assert!(session.summary().unwrap().map_files.is_empty());
+}
+
+#[test]
 fn a_map_that_fits_no_message_is_not_carried_into_the_next_log() {
     let root = fixtures_dir();
     // A diagnostic log on ids the cluster map never mentions.

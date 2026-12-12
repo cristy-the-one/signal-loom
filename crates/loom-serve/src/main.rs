@@ -363,6 +363,15 @@ fn route(
                 engine.read_session(|session| session.export_slog_report(req.t0_us, req.t1_us))?;
             export_json(&export)
         }
+        (Method::Post, "/api/math/preview") => {
+            #[derive(Deserialize)]
+            struct Draft {
+                expr: String,
+                query: Query,
+            }
+            let draft: Draft = parse_json(&body)?;
+            json(&engine.read_session(|session| session.preview_math(draft.expr, draft.query))?)
+        }
         (Method::Post, "/api/math") => {
             let req: MathBody = parse_json(&body)?;
             json(&engine.with_session(|session| session.set_math(req.channels))?)
