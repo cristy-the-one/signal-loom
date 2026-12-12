@@ -7,6 +7,7 @@ import * as api from "./api";
 import { paintChrome } from "./chrome";
 import { els } from "./dom";
 import { bindFiles, loadSample, resumeStartup } from "./files";
+import { bindNotifications } from "./notifications";
 import { bindKeys } from "./keys";
 import { bindCluster } from "./panels/cluster";
 import { bindDeck } from "./panels/deck";
@@ -63,6 +64,7 @@ function bind(): void {
   els.btnHelp.title = mac
     ? "Command palette (Cmd+K or ?)"
     : "Command palette (Ctrl+K or ?)";
+  bindNotifications();
   bindWindowControls();
   bindFiles();
   bindKeys();

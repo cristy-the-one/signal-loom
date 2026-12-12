@@ -1,5 +1,6 @@
 import { els } from "./dom";
 import { formatBytes, formatCount } from "./format";
+import { updateIssue } from "./notifications";
 import { renderMath, renderTriggers } from "./panels/deck";
 import { renderCompare } from "./panels/drive";
 import { renderEvents } from "./panels/events";
@@ -20,6 +21,7 @@ export function paintChrome(): void {
   els.btnOpen.classList.toggle("primary", !summary);
   els.btnSample.classList.remove("primary");
   if (!summary) {
+    updateIssue("warn", "");
     els.logName.textContent = "No log";
     els.logMeta.textContent = "Open a recording to index it";
     els.mapFit.hidden = true;
@@ -46,11 +48,9 @@ export function paintChrome(): void {
       ? `${formatCount(summary.skippedRecords)} records skipped`
       : "Import notes";
     const tail = warnings.slice(0, 3).join(" · ");
-    els.warn.hidden = false;
-    els.warn.textContent = tail ? `${head}. ${tail}` : head;
+    updateIssue("warn", tail ? `${head}. ${tail}` : head);
   } else {
-    els.warn.hidden = true;
-    els.warn.textContent = "";
+    updateIssue("warn", "");
   }
   els.sigCount.textContent = String(summary.signals.length);
   renderSignals();

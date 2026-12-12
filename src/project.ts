@@ -1,4 +1,5 @@
 import { recordingWidgets, defaultClusterWidgets, serializeClusterWidgets, type ClusterBindings } from "./gauges";
+import { clearNotice, updateIssue } from "./notifications";
 import { els } from "./dom";
 import { clamp } from "./format";
 import { LANE_MODES, type LaneMode } from "./lanes";
@@ -39,6 +40,7 @@ export function resetDeck(): void {
 
 export function adoptSummary(summary: Summary, mode: "fresh" | "keep"): void {
   bumpDataGen();
+  if (mode === "fresh" && state.summary) clearNotice();
   state.summary = summary;
   els.timeoutFactor.value = String(summary.timeoutFactor);
   if (mode === "fresh") {
@@ -53,6 +55,7 @@ export function adoptSummary(summary: Summary, mode: "fresh" | "keep"): void {
     state.dirty = false;
     state.overview = null;
     state.overviewName = null;
+    updateIssue("warn", "");
     resetDeck();
     resetSignalFilters();
     els.eventFilter.value = "all";
@@ -88,6 +91,8 @@ export function adoptEdited(summary: Summary): void {
 
 export function applyProject(opened: ProjectOpen, path: string | null): void {
   bumpDataGen();
+  clearNotice();
+  updateIssue("warn", "");
   state.summary = opened.summary;
   resetSignalFilters();
   els.eventFilter.value = "all";

@@ -15,6 +15,7 @@ import {
 import { refresh, scheduleRefresh } from "./query";
 import { renderDirty, renderTransport } from "./readout";
 import { draw, requestDraw, state } from "./state";
+import { clearHint, showHint } from "./notifications";
 import { clearError, setError, setNotice } from "./status";
 import { computeLoupeDomain, shouldShowLoupe, timeAt } from "./timeline";
 
@@ -216,13 +217,9 @@ export function setLaneMode(mode: LaneMode): void {
   state.focusedLane = null;
   state.dirty = true;
   renderDirty();
-  if (mode === "split") {
-    setNotice("Scope: Split tracks — click a lane label to focus, drag it vertically to reorder.");
-  } else if (mode === "grouped") {
-    setNotice("Scope: Grouped tracks — click T1/T2 in legend to group, drag lane labels to reorder.");
-  } else {
-    setNotice("Scope: Single overlay track.");
-  }
+  if (mode === "split") showHint("split", "Drag lane labels to reorder tracks.");
+  else if (mode === "grouped") showHint("grouped", "Use T1 or T2 in the legend to group signals.");
+  else clearHint();
   draw();
 }
 
@@ -247,7 +244,7 @@ export function openLoupeAtFocus(): void {
   state.hoverLane = focused >= 0 ? focused : hover;
   state.hoverT = state.playhead;
   state.laneLoupeOpen = true;
-  setNotice("Loupe is on the focused lane at the playhead. Esc dismisses it. V opens it again.");
+  clearHint();
   draw();
 }
 
@@ -258,11 +255,8 @@ export function toggleLaneLoupe(): void {
     state.laneLoupeOpen = false;
   }
   laneLoupeDismissed = false;
-  setNotice(
-    state.laneLoupe
-      ? "Hover lane magnifier: ON — pause briefly over any lane for 2-level zoom (Esc to dismiss, V to toggle)."
-      : "Hover lane magnifier: OFF (click Loupe or press V to re-enable).",
-  );
+  if (state.laneLoupe) showHint("loupe", "Pause over a lane to magnify it.");
+  else clearHint();
   draw();
 }
 
@@ -293,7 +287,7 @@ export async function stepFrame(direction: "next" | "prev"): Promise<void> {
 export function stepFault(direction: 1 | -1): void {
   const list = state.summary?.faults ?? [];
   if (list.length === 0) {
-    setNotice("No faults in this log. The Events strip lists the marks this log does contain.");
+    setNotice("No faults in this recording.");
     return;
   }
   const hit = faultStep(list, state.playhead, direction);

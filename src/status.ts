@@ -1,18 +1,19 @@
 import * as api from "./api";
 import { els } from "./dom";
 import { errText, formatCount } from "./format";
+import { setNotice, updateIssue } from "./notifications";
 import { state } from "./state";
 import type { IndexStatus, ProjectFile, ProjectOpen, Summary } from "./types";
 
-/** Who raised a banner message; only the owner's later success clears it. */
+export { clearNotice, setNotice } from "./notifications";
+
+/** Who raised an error; only the owner's later success clears it. */
 export type ErrorOwner = "query" | "project" | "action";
 
 const errors = new Map<ErrorOwner, string>();
 
 function paintErrors(): void {
-  const text = [...errors.values()].join(" ");
-  els.error.hidden = text === "";
-  els.error.textContent = text;
+  updateIssue("error", [...errors.values()].join(" "));
 }
 
 export function setError(message: string, owner: ErrorOwner): void {
@@ -24,36 +25,6 @@ export function clearError(owner?: ErrorOwner): void {
   if (owner) errors.delete(owner);
   else errors.clear();
   paintErrors();
-}
-
-export interface NoticeAction {
-  label: string;
-  run: () => void;
-}
-
-/** A status line under the header. It stays until the next notice, a click, or a matching clear. */
-export function setNotice(message: string, options?: { kind?: string; action?: NoticeAction }): void {
-  els.notice.replaceChildren(document.createTextNode(message));
-  if (options?.kind) els.notice.dataset.kind = options.kind;
-  else delete els.notice.dataset.kind;
-  if (options?.action) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = options.action.label;
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      options.action?.run();
-      clearNotice();
-    });
-    els.notice.append(button);
-  }
-  els.notice.hidden = false;
-}
-
-export function clearNotice(): void {
-  els.notice.replaceChildren();
-  els.notice.hidden = true;
-  delete els.notice.dataset.kind;
 }
 
 export function paintBusy(label?: string): void {

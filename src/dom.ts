@@ -40,6 +40,7 @@ export const els = {
   logMeta: any("log-meta"),
   mapFit: any("map-fit"),
   runtime: any("runtime"),
+  issues: button("issues"),
   error: any("error"),
   warn: any("warn"),
   notice: any("notice"),
