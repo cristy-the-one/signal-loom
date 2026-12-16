@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeLaneLoupeWindows, formatHover, heldValue } from "./plot";
+import { computeLaneLoupeWindows, formatHover, heldValue, layoutLanes, type PlotLane } from "./plot";
 
 const points = [
   { t: 10, v: 1 },
@@ -70,5 +70,67 @@ describe("computeLaneLoupeWindows", () => {
     expect(lvl1.t1).toBe(250_000);
     expect(lvl2.t0).toBe(0);
     expect(lvl2.t1).toBe(62_500);
+  });
+});
+
+describe("layoutLanes", () => {
+  const lane = (compact: boolean, signals = 1): PlotLane => ({
+    title: "",
+    traces: Array.from({ length: signals }, (_, i) => ({ name: `s${i}`, color: "#fff", points: [], min: 0, max: 1 })),
+    sharedScale: true,
+    scaleMin: 0,
+    scaleMax: 1,
+    compact,
+  });
+  const bottom = (layout: ReturnType<typeof layoutLanes>) => {
+    const last = layout.rects[layout.rects.length - 1];
+    return last.top + last.height;
+  };
+
+  it("fills the plot exactly and does not scroll when the lanes fit", () => {
+    const layout = layoutLanes([lane(false), lane(false), lane(false)], 300);
+    expect(layout.maxScroll).toBe(0);
+    expect(layout.rects[0].top).toBe(8);
+    expect(bottom(layout)).toBeCloseTo(308);
+    expect(layout.rects.every((rect) => rect.height === layout.rects[0].height)).toBe(true);
+  });
+
+  it("keeps a mixed stack inside the plot, with ribbons on a slim band", () => {
+    const layout = layoutLanes([lane(false), lane(true), lane(true)], 400);
+    expect(layout.maxScroll).toBe(0);
+    expect(layout.rects[1].height).toBe(34);
+    expect(layout.rects[2].height).toBe(34);
+    expect(bottom(layout)).toBeCloseTo(408);
+  });
+
+  it("holds lanes at a readable height and scrolls when there are too many", () => {
+    const lanes = [lane(false), ...Array.from({ length: 49 }, () => lane(true))];
+    const layout = layoutLanes(lanes, 560);
+    expect(layout.rects[0].height).toBe(40);
+    expect(layout.rects.slice(1).every((rect) => rect.height === 20)).toBe(true);
+    expect(layout.contentH).toBe(40 + 49 * 20 + 49 * 2);
+    expect(layout.maxScroll).toBe(layout.contentH - 560);
+  });
+
+  it("shifts every lane by the scroll offset and clamps it to the overflow", () => {
+    const lanes = Array.from({ length: 40 }, () => lane(true));
+    const top = layoutLanes(lanes, 300);
+    const mid = layoutLanes(lanes, 300, 100);
+    expect(mid.rects[0].top).toBe(top.rects[0].top - 100);
+    const end = layoutLanes(lanes, 300, 1e9);
+    expect(end.scroll).toBe(top.maxScroll);
+    expect(bottom(end)).toBeCloseTo(308);
+    expect(layoutLanes(lanes, 300, -50).scroll).toBe(0);
+  });
+
+  it("reserves a header row for each signal sharing a lane", () => {
+    const lanes = [lane(false, 4), ...Array.from({ length: 30 }, () => lane(false))];
+    const layout = layoutLanes(lanes, 300);
+    expect(layout.rects[0].height).toBe(80);
+    expect(layout.rects[1].height).toBe(40);
+  });
+
+  it("gives an empty stack no height", () => {
+    expect(layoutLanes([], 300)).toEqual({ rects: [], laneGap: 0, contentH: 0, scroll: 0, maxScroll: 0 });
   });
 });

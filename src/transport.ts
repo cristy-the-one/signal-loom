@@ -3,13 +3,13 @@ import { els } from "./dom";
 import { clamp, errText, parseTimestamp } from "./format";
 import { nextLaneMode, reorderLaneIds, type LaneMode } from "./lanes";
 import { MIN_SPAN, activeView, duration, faultStep, windowFor } from "./model";
-import { laneAt, laneCenterClientY, laneDropIndexAt, lanePillAt, timeOnPlot } from "./plot";
+import { laneAt, laneCenterClientY, timeOnPlot } from "./plot";
+import { revealLane, scrollLanesBy } from "./panels/tracks";
 import {
   cancelLaneLoupeFetch,
   currentLoupe,
   currentPlotLanes,
   ensureLaneLoupeData,
-  setLaneDragOverlay,
   setLoupeState,
 } from "./plot-view";
 import { refresh, scheduleRefresh } from "./query";
@@ -73,6 +73,7 @@ export function stepHoverLane(delta: -1 | 1): boolean {
     laneKeyLocked = true;
   }
   state.hoverLane = next;
+  revealLane(next);
   const centerY = laneCenterClientY(els.plot, next, lanes);
   if (centerY != null) state.hoverY = centerY;
   if (state.laneLoupe) {
@@ -191,7 +192,7 @@ export function moveFocusedLane(delta: -1 | 1): void {
     idx = lanes.findIndex((l) => l.traces.some((t) => t.name === state.solo));
   }
   if (idx < 0) {
-    setNotice("Click a lane label pill first to focus a lane, then drag or use Alt+↑/↓ to move it.");
+    setNotice("Click a track header's grip first to focus a lane, then drag it or use Alt+↑/↓ to move it.");
     return;
   }
   const target = idx + delta;
@@ -201,6 +202,7 @@ export function moveFocusedLane(delta: -1 | 1): void {
   state.dirty = true;
   renderDirty();
   draw();
+  revealLane(target);
 }
 
 export function resetLaneOrder(): void {
@@ -217,8 +219,8 @@ export function setLaneMode(mode: LaneMode): void {
   state.focusedLane = null;
   state.dirty = true;
   renderDirty();
-  if (mode === "split") showHint("split", "Drag lane labels to reorder tracks.");
-  else if (mode === "grouped") showHint("grouped", "Use T1 or T2 in the legend to group signals.");
+  if (mode === "split") showHint("split", "Drag a track header to reorder tracks.");
+  else if (mode === "grouped") showHint("grouped", "Use T1 or T2 in the track headers to group signals.");
   else clearHint();
   draw();
 }
@@ -362,8 +364,12 @@ function onWheel(event: WheelEvent): void {
     panBy((event.deltaY / 400) * state.span);
     return;
   }
-  const factor = Math.exp(event.deltaY * 0.0012);
   const target = event.currentTarget;
+  if (event.ctrlKey && target === els.plot) {
+    scrollLanesBy(event.deltaY);
+    return;
+  }
+  const factor = Math.exp(event.deltaY * 0.0012);
   let anchor: number | null = null;
   if (target === els.plot) {
     anchor = timeOnPlot(els.plot, event.clientX, activeView(state.summary));
@@ -454,13 +460,9 @@ export function bindTransport(): void {
   els.zoomAll.addEventListener("click", resetZoom);
 
   let panX = 0;
-  let mode: "idle" | "pan" | "scrub" | "box" | "lane" = "idle";
+  let mode: "idle" | "pan" | "scrub" | "box" = "idle";
   let boxStartT = 0;
   let boxStartX = 0;
-  let laneDownIdx = -1;
-  let laneDownY = 0;
-  let laneDragging = false;
-  let lastHoverPill = -1;
 
   els.plot.addEventListener("pointermove", (event) => {
     if (!state.summary) return;
@@ -476,20 +478,6 @@ export function bindTransport(): void {
     laneKeyLocked = false;
     state.hoverX = event.clientX;
     state.hoverY = event.clientY;
-
-    if (mode === "lane" && laneDownIdx >= 0) {
-      if (!laneDragging && Math.abs(event.clientY - laneDownY) > 5) {
-        laneDragging = true;
-        els.plot.classList.add("is-dragging-lane");
-      }
-      if (laneDragging) {
-        state.hoverT = null;
-        const dropIdx = laneDropIndexAt(els.plot, event.clientY, currentPlotLanes());
-        setLaneDragOverlay({ dragLaneIndex: laneDownIdx, dropLaneIndex: dropIdx, hoverPillIndex: -1 });
-        requestDraw();
-      }
-      return;
-    }
 
     if (mode === "pan") {
       const rect = els.plot.getBoundingClientRect();
@@ -512,15 +500,8 @@ export function bindTransport(): void {
       return;
     }
 
-    const lanes = currentPlotLanes();
-    const pillIdx = lanePillAt(els.plot, event.clientX, event.clientY, lanes);
-    els.plot.classList.toggle("on-lane-pill", pillIdx >= 0);
-    if (pillIdx !== lastHoverPill) {
-      lastHoverPill = pillIdx;
-      setLaneDragOverlay({ hoverPillIndex: pillIdx });
-    }
-    const nextLane = pillIdx >= 0 ? -1 : laneAt(els.plot, event.clientY, lanes);
-    state.hoverT = pillIdx >= 0 ? null : timeOnPlot(els.plot, event.clientX, view);
+    const nextLane = laneAt(els.plot, event.clientY, currentPlotLanes());
+    state.hoverT = timeOnPlot(els.plot, event.clientX, view);
     if (nextLane !== state.hoverLane) {
       laneLoupeDismissed = false;
       state.hoverLane = nextLane;
@@ -568,11 +549,6 @@ export function bindTransport(): void {
       laneKeyLocked = false;
       state.hoverT = null;
       state.hoverLane = -1;
-      if (lastHoverPill !== -1) {
-        lastHoverPill = -1;
-        els.plot.classList.remove("on-lane-pill");
-        setLaneDragOverlay({ hoverPillIndex: -1 });
-      }
       requestDraw();
     }
   });
@@ -589,17 +565,6 @@ export function bindTransport(): void {
       return;
     }
     if (event.button !== 0) return;
-
-    // Check if clicking/dragging a lane's frosted title pill (focus or reorder)
-    const pillIdx = lanePillAt(els.plot, event.clientX, event.clientY, currentPlotLanes());
-    if (pillIdx >= 0 && !event.shiftKey) {
-      mode = "lane";
-      laneDownIdx = pillIdx;
-      laneDownY = event.clientY;
-      laneDragging = false;
-      els.plot.setPointerCapture(event.pointerId);
-      return;
-    }
 
     if (event.shiftKey) {
       mode = "box";
@@ -618,28 +583,6 @@ export function bindTransport(): void {
   });
 
   els.plot.addEventListener("pointerup", (event) => {
-    if (mode === "lane") {
-      const lanes = currentPlotLanes();
-      if (laneDragging && laneDownIdx >= 0) {
-        const dropIdx = laneDropIndexAt(els.plot, event.clientY, lanes);
-        const ids = lanes.map((l) => l.id ?? "");
-        state.laneOrder = reorderLaneIds(ids, laneDownIdx, dropIdx);
-        state.dirty = true;
-        renderDirty();
-      } else if (laneDownIdx >= 0) {
-        const laneId = lanes[laneDownIdx]?.id ?? null;
-        state.solo = null;
-        state.focusedLane = state.focusedLane === laneId ? null : laneId;
-      }
-      laneDownIdx = -1;
-      laneDragging = false;
-      mode = "idle";
-      els.plot.classList.remove("is-dragging-lane");
-      setLaneDragOverlay({ dragLaneIndex: -1, dropLaneIndex: null });
-      draw();
-      return;
-    }
-
     if (mode === "box" && state.summary && state.boxZoom) {
       const dragPx = Math.abs(event.clientX - boxStartX);
       const lo = Math.min(state.boxZoom.t0, state.boxZoom.t1);
@@ -664,18 +607,11 @@ export function bindTransport(): void {
 
   els.plot.addEventListener("pointercancel", () => {
     state.boxZoom = null;
-    laneDownIdx = -1;
-    laneDragging = false;
     mode = "idle";
-    els.plot.classList.remove("is-dragging-lane");
-    setLaneDragOverlay({ dragLaneIndex: -1, dropLaneIndex: null });
     requestDraw();
   });
 
-  els.plot.addEventListener("dblclick", (event) => {
-    if (lanePillAt(els.plot, event.clientX, event.clientY, currentPlotLanes()) >= 0) return;
-    resetZoom();
-  });
+  els.plot.addEventListener("dblclick", () => resetZoom());
 
   let timelineDraggingWindow = false;
   let timelineLastT = 0;

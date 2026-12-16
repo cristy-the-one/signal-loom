@@ -24,7 +24,7 @@ The **2-level Hover Lane Magnifier** (`L1 · 4×` with a cyan bracket + `L2 · 1
 
 ![Customize Gadget popover and Signal Color Picker open side by side.](docs/screenshots/gadget-customizer-colors.png)
 
-Click any cluster gadget (or press `+`, or drag a signal directly from the Signals list onto the cluster strip) to customize style (`Dial`, `Bar`, `Digit`, `Readout`, `Lamp`), scaling, `WARN` glow thresholds, lamp conditions, and custom colors (`Enter` accepts; `Esc`, outside click, or 15 s of inactivity cancels). Click any color square in the legend or signal list to pick from 14 presets, choose any custom hex color, or reset to `Auto`.
+Click any cluster gadget (or press `+`, or drag a signal directly from the Signals list onto the cluster strip) to customize style (`Dial`, `Bar`, `Digit`, `Readout`, `Lamp`), scaling, `WARN` glow thresholds, lamp conditions, and custom colors (`Enter` accepts; `Esc`, outside click, or 15 s of inactivity cancels). Click any color dot in a track header or the signal list to pick from 14 presets, choose any custom hex color, or reset to `Auto`.
 
 ![Math Channel Studio showing a low-pass formula, function browser and waveform preview](docs/screenshots/math-studio.png)
 
@@ -114,10 +114,11 @@ python3 scripts/gen_fixture.py
 - **Log formats & streaming indexer**: **SLOGv1 text**, **SLB1 binary**, **CAN CSV** (`t_us,id,data`), **decoded CSV** (`t_us,signal,value`), **Vector ASC** (absolute or relative time, CAN FD, extended ids, several channels), **Vector BLF** (classic CAN, CAN FD, error frames, zlib containers streamed one at a time), and **candump** lines are parsed and indexed. A large file is streamed with at most 4096 checkpoints and never loaded into one buffer. Opening a path shows percent, frame count, and a cancel button. Bad or truncated lines are skipped, counted, and listed; records up to 50 ms out of order are kept at the previous timestamp and counted.
 - **DBC & JSON signal maps**: Little-endian (Intel) and big-endian (Motorola) bit layouts, signed values, factor, offset, multiplexed signals, and `VAL_` enum labels across up to 64-byte CAN FD payloads. Multiple DBCs can be stacked per channel (`0` applies everywhere). Duplicate signal names across messages are kept as `Name@<id>`. Drop a recording together with its `.dbc` in one gesture.
 - **Semantic scope, lanes & custom colors**:
-  - Dedicated 3-position **Overlay | Split | Group** selector (`L` to cycle) — auto-grouping by unit/message with shared Y-scale, or pinning custom tracks via `T1`/`T2` legend badges.
+  - Dedicated 3-position **Overlay | Split | Group** selector (`L` to cycle) — auto-grouping by unit/message with shared Y-scale, or pinning custom tracks via the `T1`/`T2` badges in the track headers.
   - 7 per-signal visualization styles (`Auto`, `Step`, `Line`, `Area`, **State bar** enum ribbons, **Logic flag** pulse bands, and **Heat strips**). Compact ribbon lanes stack neatly below analog lanes.
-  - Translucent frosted lane title pills sit on top of signals: drag vertically (or press `Alt+↑`/`Alt+↓`) to reorder lanes, or click a pill / legend chip to focus it while dimming (without hiding) the rest.
-  - Click any signal's color square in the **Legend** or **Signals** list to pick from 14 curated hues, enter any custom hex color, or reset to `Auto`.
+  - A track header beside each lane names its signals and shows their readings at the playhead, so labels never cover the plot or take height from it: drag a header vertically (or press `Alt+↑`/`Alt+↓`) to reorder lanes, click its grip or a signal row to focus it while dimming (without hiding) the rest, and hover a row for its style and hide controls.
+  - Lanes keep a readable minimum height. When more are plotted than fit, the track list scrolls (mouse wheel over the headers, or `Ctrl`+wheel over the plot) instead of squeezing or clipping lanes.
+  - Click any signal's color dot in its **track header** or the **Signals** list to pick from 14 curated hues, enter any custom hex color, or reset to `Auto`.
   - Checksums fold into their parent message's lane instead of taking a separate track; the Signals sidebar tags `CHK`/`CNT` housekeeping signals with a one-click `CHK` hide toggle.
 - **Precision inspection & magnifiers**:
   - **2-level Hover Lane Magnifier** (`V` or **Loupe** button): pauses lazily (450 ms dwell), prefetches full-resolution samples before frame 1 (zero settle), and renders `L1 · 4×` and `L2 · 16×` views even past normal 1 ms max zoom (down to 10 µs). Tap `↑`/`↓` while hovering to rapidly A/B switch lanes at the exact same timestamp; press `Esc` to dismiss.

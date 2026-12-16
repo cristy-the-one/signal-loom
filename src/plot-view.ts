@@ -8,7 +8,7 @@ import { parseMath } from "./math-eval";
 import { activeView, baseName, colorFor, compareName, faultStep, isCompareName, labelForValue, signalNamed } from "./model";
 import { clusterInteraction } from "./panels/cluster";
 import { syncEventSelection } from "./panels/events";
-import { renderLegend } from "./panels/legend";
+import { laneDragOverlay, renderTracks } from "./panels/tracks";
 import {
   computeLaneLoupeWindows,
   drawLaneLoupe,
@@ -68,7 +68,7 @@ function stageMessage(): string | null {
   return null;
 }
 
-/** Live values for defined math channels at the current playhead (for cluster gadgets & legend). */
+/** Live values for defined math channels at the current playhead (for cluster gadgets & track headers). */
 export function liveMathValues(): Map<string, number> {
   const out = new Map<string, number>();
   if (state.math.length === 0) return out;
@@ -153,9 +153,6 @@ function makeRawTrace(name: string, byName: Map<string, { points: { t: number; v
 }
 
 let lastLanes: PlotLane[] = [];
-let laneHoverPill = -1;
-let laneDragIndex = -1;
-let laneDropIndex: number | null = null;
 let loupeState: { range: TimeRange; factor: number; anchorX: number } | null = null;
 let laneLoupeDock: { side: "left" | "right"; vside: "top" | "bottom" } | null = null;
 let laneLoupeFetchSeq = 0;
@@ -248,19 +245,9 @@ export function setLoupeState(next: { range: TimeRange; factor: number; anchorX:
   loupeState = next;
 }
 
-/** Latest rendered lanes, used by `transport.ts` for pill click-to-focus & drag-to-reorder. */
+/** Latest rendered lanes, used by `transport.ts` for lane hover, the loupe and keyboard reordering. */
 export function currentPlotLanes(): PlotLane[] {
   return lastLanes;
-}
-
-export function setLaneDragOverlay(next: {
-  hoverPillIndex?: number;
-  dragLaneIndex?: number;
-  dropLaneIndex?: number | null;
-}): void {
-  if (next.hoverPillIndex !== undefined) laneHoverPill = next.hoverPillIndex;
-  if (next.dragLaneIndex !== undefined) laneDragIndex = next.dragLaneIndex;
-  if (next.dropLaneIndex !== undefined) laneDropIndex = next.dropLaneIndex;
 }
 
 /** Build tracks and traces according to `state.laneMode` (`overlay` / `split` / `grouped`). */
@@ -332,6 +319,7 @@ function buildLanes(): { traces: Trace[]; lanes: PlotLane[]; hasMixedScale: bool
       compact: spec.compact,
       focused: laneIsFocused,
       dimmed: laneIsDimmed,
+      badge: spec.badge,
     };
   });
 
@@ -447,6 +435,8 @@ function placeLaneLoupe(
   const plotBottom = Math.max(plotTop + 40, Math.round(plotRect.bottom - stage.top - 26));
   const panelW = els.laneLoupePanel.offsetWidth || Math.min(404, stage.width - 28);
   const panelH = els.laneLoupePanel.offsetHeight || 226;
+  // Dock inside the plot, clear of the track headers on its left.
+  const dockLeft = Math.round(plotRect.left - stage.left) + 12;
 
   if (!laneLoupeDock) {
     laneLoupeDock = {
@@ -455,7 +445,7 @@ function placeLaneLoupe(
     };
   } else {
     const pad = 16;
-    const pLeft = laneLoupeDock.side === "left" ? 12 : stage.width - 12 - panelW;
+    const pLeft = laneLoupeDock.side === "left" ? dockLeft : stage.width - 12 - panelW;
     const pRight = pLeft + panelW;
     const pTop = laneLoupeDock.vside === "top" ? plotTop : Math.max(plotTop, plotBottom - panelH);
     const pBottom = pTop + panelH;
@@ -482,7 +472,7 @@ function placeLaneLoupe(
     els.laneLoupePanel.style.right = "12px";
   } else {
     els.laneLoupePanel.style.right = "auto";
-    els.laneLoupePanel.style.left = "12px";
+    els.laneLoupePanel.style.left = `${dockLeft}px`;
   }
 
   els.laneLoupeTitle.textContent = hoveredLane.title || "Overlay";
@@ -514,7 +504,7 @@ function renderClusterReadout(widgets: ResolvedWidget[] | null): void {
   }
 }
 
-/** Paints the stage, gauges, bus strip, timeline, crosshair, transport readouts and legend from the state. */
+/** Paints the stage, track headers, gauges, bus strip, timeline, crosshair and transport readouts from the state. */
 export function paint(): void {
   const summary = state.summary;
   renderFaultLine();
@@ -522,9 +512,9 @@ export function paint(): void {
   els.stageMsg.hidden = message == null;
   els.stageMsg.textContent = message ?? "";
   const mathVals = liveMathValues();
-  // Render the legend first so `#plot` measures its true height when the legend bar toggles visibility.
-  renderLegend(mathVals);
   const { traces, lanes } = buildLanes();
+  // Track headers come first: showing them narrows `#plot`, and they hold the scroll position the lanes follow.
+  renderTracks(lanes, mathVals);
   els.scaleNote.textContent =
     state.yScale === "window"
       ? "Window: each trace fits the visible span"
@@ -541,9 +531,7 @@ export function paint(): void {
       cursorA: state.cursorA,
       cursorB: state.cursorB,
       boxZoom: state.boxZoom,
-      hoverPillIndex: laneHoverPill,
-      dragLaneIndex: laneDragIndex,
-      dropLaneIndex: laneDropIndex,
+      ...laneDragOverlay(),
       loupeLaneIndex: state.laneLoupe && state.laneLoupeOpen ? state.hoverLane : -1,
     },
     lanes,

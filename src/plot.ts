@@ -68,6 +68,8 @@ export interface PlotLane {
   compact?: boolean;
   focused?: boolean;
   dimmed?: boolean;
+  /** Track badge (`T1`, `T2`, ...) shown beside the lane's signals in `grouped` mode. */
+  badge?: string;
 }
 
 export interface PlotOverlay {
@@ -75,13 +77,19 @@ export interface PlotOverlay {
   cursorA: number | null;
   cursorB: number | null;
   boxZoom?: { t0: number; t1: number } | null;
-  hoverPillIndex?: number;
   dragLaneIndex?: number;
   dropLaneIndex?: number | null;
   loupeLaneIndex?: number;
 }
 
-const PAD = { left: 8, right: 12, top: 8, bottom: 20 };
+/** Margins around the lane area inside `#plot`; the track headers beside it line up with these. */
+export const PLOT_PAD: Readonly<{ left: number; right: number; top: number; bottom: number }> = {
+  left: 8,
+  right: 12,
+  top: 8,
+  bottom: 20,
+};
+const PAD = PLOT_PAD;
 
 function yForTrace(value: number, trace: Trace, top: number, height: number): number {
   const range = trace.max - trace.min;
@@ -91,93 +99,111 @@ function yForTrace(value: number, trace: Trace, top: number, height: number): nu
   return top + (1 - (value - lo) / (hi - lo)) * height;
 }
 
-interface LaneRect {
+/** Lanes never shrink below these heights. A stack that would need to scrolls instead. */
+export const MIN_COMPACT_LANE = 20;
+export const MIN_NORMAL_LANE = 40;
+/** Height one signal's row takes in a track header, and the most rows a lane reserves room for. */
+const HEADER_ROW = 20;
+const HEADER_ROWS_MAX = 8;
+
+export interface LaneRect {
   lane: PlotLane;
+  /** Top edge in `#plot` CSS pixels, already shifted by the layout's `scroll`. */
   top: number;
   height: number;
 }
 
-/** Allocate vertical pixels across lanes: compact ribbon lanes take a sleek fixed band so analog tracks stay spacious. */
-function computeLaneRects(lanes: PlotLane[], plotH: number, laneGap: number): LaneRect[] {
+export interface LaneLayout {
+  rects: LaneRect[];
+  laneGap: number;
+  /** Height of the whole lane stack. Taller than the plot when the lanes scroll. */
+  contentH: number;
+  scroll: number;
+  maxScroll: number;
+}
+
+function minLaneHeight(lane: PlotLane): number {
+  const rows = Math.min(HEADER_ROWS_MAX, Math.max(1, lane.traces.filter((t) => !t.dashed).length));
+  return Math.max(lane.compact ? MIN_COMPACT_LANE : MIN_NORMAL_LANE, rows * HEADER_ROW);
+}
+
+/** Splits `avail` evenly, except that no entry drops below its minimum. */
+function shareWithMinimums(mins: number[], avail: number): number[] {
+  const out = mins.slice();
+  let open = mins.map((_, i) => i);
+  let left = avail;
+  while (open.length > 0) {
+    const share = left / open.length;
+    const pinned = open.filter((i) => mins[i] > share);
+    if (pinned.length === 0) {
+      for (const i of open) out[i] = share;
+      break;
+    }
+    for (const i of pinned) left -= mins[i];
+    open = open.filter((i) => mins[i] <= share);
+  }
+  return out;
+}
+
+/**
+ * Allocates vertical pixels across lanes. Ribbon lanes take a sleek fixed band so analog tracks stay
+ * spacious. When the lanes cannot all fit at a readable height, the stack grows past `plotH` and
+ * `scroll` picks the part that shows.
+ */
+export function layoutLanes(lanes: PlotLane[], plotH: number, scroll = 0): LaneLayout {
   const n = lanes.length;
-  if (n === 0) return [];
-  const totalGap = laneGap * Math.max(0, n - 1);
-  const avail = Math.max(16, plotH - totalGap);
+  if (n === 0) return { rects: [], laneGap: 0, contentH: 0, scroll: 0, maxScroll: 0 };
+  const laneGap = n > 1 ? Math.min(5, Math.max(2, Math.floor(plotH / (n * 16)))) : 0;
+  const avail = Math.max(16, plotH - laneGap * (n - 1));
+  const mins = lanes.map(minLaneHeight);
+  const compact: number[] = [];
+  const normal: number[] = [];
+  lanes.forEach((lane, i) => (lane.compact ? compact : normal).push(i));
 
-  const compactCount = lanes.filter((l) => l.compact).length;
-  const normalCount = n - compactCount;
-
-  let compactH: number;
-  let normalH: number;
-  if (compactCount === 0) {
-    compactH = 0;
-    normalH = Math.max(12, avail / n);
-  } else if (normalCount === 0) {
-    compactH = Math.max(20, avail / n);
-    normalH = 0;
+  let heights: number[];
+  if (compact.length === 0 || normal.length === 0) {
+    heights = shareWithMinimums(mins, avail);
   } else {
-    const desiredCompact = Math.min(34, Math.max(24, Math.floor(avail * 0.12)));
-    const maxCompactBudget = avail * 0.5;
-    compactH = Math.min(desiredCompact, Math.max(20, maxCompactBudget / compactCount));
-    normalH = Math.max(24, (avail - compactH * compactCount) / normalCount);
+    const band = Math.min(34, Math.max(24, Math.floor(avail * 0.12)), (avail * 0.5) / compact.length);
+    heights = mins.slice();
+    let used = 0;
+    for (const i of compact) {
+      heights[i] = Math.max(mins[i], band);
+      used += heights[i];
+    }
+    const rest = shareWithMinimums(
+      normal.map((i) => mins[i]),
+      avail - used,
+    );
+    normal.forEach((i, k) => {
+      heights[i] = rest[k];
+    });
   }
 
-  let y = PAD.top;
-  return lanes.map((lane) => {
-    const height = lane.compact ? compactH : normalH;
-    const rect: LaneRect = { lane, top: y, height };
-    y += height + laneGap;
+  const contentH = heights.reduce((sum, h) => sum + h, 0) + laneGap * (n - 1);
+  const overflow = contentH - plotH;
+  const maxScroll = overflow > 0.5 ? overflow : 0;
+  const at = Math.min(maxScroll, Math.max(0, scroll));
+  let y = PAD.top - at;
+  const rects = lanes.map((lane, i) => {
+    const rect: LaneRect = { lane, top: y, height: heights[i] };
+    y += heights[i] + laneGap;
     return rect;
   });
+  return { rects, laneGap, contentH, scroll: at, maxScroll };
 }
 
-interface PillRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
+let laneScroll = 0;
+
+/** Sets how far the lane stack is scrolled, in CSS pixels. The track headers own the scrollbar. */
+export function setLaneScroll(px: number): void {
+  laneScroll = Math.max(0, px);
 }
 
-function pillRectFor(rect: LaneRect, multiLane: boolean): PillRect | null {
-  if (!multiLane || !rect.lane.title || rect.height < 18) return null;
-  const primaryTraces = rect.lane.traces.filter((t) => !t.muted && !t.dashed);
-  const dotPad = primaryTraces.length === 1 ? 10 : 0;
-  const gripPad = 12;
-  const approxTextW = rect.lane.title.length * 6.2;
-  const w = Math.ceil(approxTextW + 12 + dotPad + gripPad);
-  const h = 17;
-  const y = rect.lane.compact ? rect.top + Math.max(2, Math.floor((rect.height - h) / 2)) : rect.top + 3;
-  return { x: PAD.left + 4, y, w, h };
-}
-
-function laneLayoutForCanvas(canvas: HTMLCanvasElement, lanes: PlotLane[]): LaneRect[] {
+/** The lane layout `drawPlot` uses for `lanes` at the canvas's current size and scroll position. */
+export function plotLaneLayout(canvas: HTMLCanvasElement, lanes: PlotLane[]): LaneLayout {
   const rect = canvas.getBoundingClientRect();
-  const plotH = Math.max(1, rect.height - PAD.top - PAD.bottom);
-  const multiLane = lanes.length > 1;
-  const laneGap = multiLane ? Math.min(5, Math.max(2, Math.floor(plotH / (lanes.length * 16)))) : 0;
-  return computeLaneRects(lanes, plotH, laneGap);
-}
-
-/** Index of the lane whose frosted title pill is under `(clientX, clientY)`, or -1. */
-export function lanePillAt(
-  canvas: HTMLCanvasElement,
-  clientX: number,
-  clientY: number,
-  lanes: PlotLane[],
-): number {
-  if (lanes.length <= 1) return -1;
-  const bounds = canvas.getBoundingClientRect();
-  const x = clientX - bounds.left;
-  const y = clientY - bounds.top;
-  const rects = laneLayoutForCanvas(canvas, lanes);
-  for (let i = 0; i < rects.length; i += 1) {
-    const pill = pillRectFor(rects[i], true);
-    if (!pill) continue;
-    if (x >= pill.x - 2 && x <= pill.x + pill.w + 8 && y >= pill.y - 2 && y <= pill.y + pill.h + 2) {
-      return i;
-    }
-  }
-  return -1;
+  return layoutLanes(lanes, Math.max(1, rect.height - PAD.top - PAD.bottom), laneScroll);
 }
 
 /** Index of the lane vertically containing `clientY`, or -1 when outside the plot lanes. */
@@ -189,7 +215,8 @@ export function laneAt(
   if (lanes.length === 0) return -1;
   const bounds = canvas.getBoundingClientRect();
   const y = clientY - bounds.top;
-  const rects = laneLayoutForCanvas(canvas, lanes);
+  if (y < PAD.top - 2 || y > bounds.height - PAD.bottom + 2) return -1;
+  const { rects } = plotLaneLayout(canvas, lanes);
   for (let i = 0; i < rects.length; i += 1) {
     if (y >= rects[i].top - 2 && y <= rects[i].top + rects[i].height + 2) return i;
   }
@@ -204,7 +231,7 @@ export function laneCenterClientY(
 ): number | null {
   if (index < 0 || index >= lanes.length) return null;
   const bounds = canvas.getBoundingClientRect();
-  const rects = laneLayoutForCanvas(canvas, lanes);
+  const { rects } = plotLaneLayout(canvas, lanes);
   const r = rects[index];
   return r ? bounds.top + r.top + r.height / 2 : null;
 }
@@ -443,72 +470,11 @@ export function laneDropIndexAt(
   if (lanes.length === 0) return 0;
   const bounds = canvas.getBoundingClientRect();
   const y = clientY - bounds.top;
-  const rects = laneLayoutForCanvas(canvas, lanes);
+  const { rects } = plotLaneLayout(canvas, lanes);
   for (let i = 0; i < rects.length; i += 1) {
     if (y < rects[i].top + rects[i].height / 2) return i;
   }
   return rects.length;
-}
-
-function drawFrostedLabel(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  text: string,
-  accentColor: string | null,
-  options?: { focused?: boolean; dimmed?: boolean; hovered?: boolean; draggable?: boolean },
-): void {
-  ctx.save();
-  ctx.font = `500 10px ${MONO}`;
-  const gripPad = options?.draggable ? 12 : 0;
-  const dotPad = accentColor ? 10 : 0;
-  const textW = ctx.measureText(text).width;
-  const padX = 6;
-  const pillW = Math.ceil(textW + padX * 2 + dotPad + gripPad);
-  const pillH = 17;
-
-  if (options?.dimmed) ctx.globalAlpha = 0.56;
-
-  // Translucent frosted backing on top of the signal
-  ctx.fillStyle = options?.focused
-    ? "rgba(28, 24, 16, 0.84)"
-    : options?.hovered
-      ? "rgba(20, 30, 40, 0.86)"
-      : "rgba(14, 21, 28, 0.76)";
-  ctx.strokeStyle = options?.focused
-    ? "rgba(230, 162, 60, 0.85)"
-    : options?.hovered
-      ? "rgba(230, 162, 60, 0.55)"
-      : "rgba(180, 210, 232, 0.24)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  roundRect(ctx, x + 0.5, y + 0.5, pillW, pillH, 3);
-  ctx.fill();
-  ctx.stroke();
-
-  // Subtle top frosted highlight
-  ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
-  ctx.fillRect(x + 2, y + 1, Math.max(0, pillW - 4), 1);
-
-  // Subtle 2x3 grip dots when draggable
-  if (options?.draggable) {
-    ctx.fillStyle = options.hovered || options.focused ? AMBER : "rgba(155, 175, 190, 0.55)";
-    for (let r = 0; r < 3; r += 1) {
-      ctx.fillRect(x + 5, y + 4 + r * 3.5, 1.5, 1.5);
-      ctx.fillRect(x + 8, y + 4 + r * 3.5, 1.5, 1.5);
-    }
-  }
-
-  if (accentColor) {
-    ctx.fillStyle = accentColor;
-    ctx.fillRect(x + padX + gripPad, y + 5.5, 5, 6);
-  }
-
-  ctx.fillStyle = options?.focused ? "#fff4dc" : "#e7eef3";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x + padX + gripPad + dotPad, y + pillH / 2 + 0.5);
-  ctx.restore();
 }
 
 export function drawPlot(
@@ -547,10 +513,8 @@ export function drawPlot(
           },
         ];
   const multiLane = effectiveLanes.length > 1;
-  const laneGap = multiLane
-    ? Math.min(5, Math.max(2, Math.floor(plotH / (effectiveLanes.length * 16))))
-    : 0;
-  const rects = computeLaneRects(effectiveLanes, plotH, laneGap);
+  const { rects, laneGap } = layoutLanes(effectiveLanes, plotH, laneScroll);
+  const offscreen = (rect: LaneRect) => rect.top + rect.height < PAD.top || rect.top > PAD.top + plotH;
 
   ctx.save();
   ctx.beginPath();
@@ -571,6 +535,7 @@ export function drawPlot(
     }
   } else {
     for (let k = 0; k < rects.length; k += 1) {
+      if (offscreen(rects[k])) continue;
       const { lane, top: laneTop, height: laneH } = rects[k];
       if (lane.compact) {
         ctx.fillStyle = "rgba(18, 25, 32, 0.52)";
@@ -611,6 +576,7 @@ export function drawPlot(
   });
 
   for (let k = 0; k < rects.length; k += 1) {
+    if (offscreen(rects[k])) continue;
     const { lane, top: laneTop, height: laneH } = rects[k];
     const isDragged = overlay.dragLaneIndex === k;
     ctx.save();
@@ -634,7 +600,7 @@ export function drawPlot(
     ctx.save();
     ctx.globalAlpha = laneAlpha;
     if (lane.compact && lane.traces.length > 0) {
-      // Ribbon fills the full compact lane height; frosted label renders cleanly on top.
+      // Ribbon fills the full compact lane height; the lane's name lives in its track header.
       const count = lane.traces.length;
       const subGap = count > 1 ? 2 : 0;
       const subH = Math.max(8, (laneH - subGap * (count - 1)) / count);
@@ -654,19 +620,6 @@ export function drawPlot(
     }
     ctx.restore();
 
-    // Always draw frosted translucent lane label ON TOP of the signal
-    if (multiLane && lane.title && laneH >= 18) {
-      const primaryTraces = lane.traces.filter((t) => !t.muted && !t.dashed);
-      const accent = primaryTraces.length === 1 ? primaryTraces[0].color : null;
-      const pillY = lane.compact ? laneTop + Math.max(2, Math.floor((laneH - 17) / 2)) : laneTop + 3;
-      drawFrostedLabel(ctx, PAD.left + 4, pillY, lane.title, accent, {
-        focused: lane.focused,
-        dimmed: lane.dimmed,
-        hovered: overlay.hoverPillIndex === k,
-        draggable: true,
-      });
-    }
-
     if (!lane.compact && lane.sharedScale && lane.traces.length > 0 && laneH >= 32) {
       ctx.font = `10px ${MONO}`;
       ctx.textAlign = "right";
@@ -684,7 +637,7 @@ export function drawPlot(
     const idx = Math.max(0, Math.min(rects.length, overlay.dropLaneIndex));
     const lineY =
       idx === 0
-        ? PAD.top + 1
+        ? rects[0].top + 1
         : idx >= rects.length
           ? rects[rects.length - 1].top + rects[rects.length - 1].height - 1
           : Math.round(rects[idx].top - laneGap / 2);
@@ -720,7 +673,9 @@ export function drawPlot(
     ctx.lineTo(x + 0.5, PAD.top + plotH);
     ctx.stroke();
     ctx.setLineDash([]);
-    for (const { lane, top: laneTop, height: laneH } of rects) {
+    for (const rect of rects) {
+      if (offscreen(rect)) continue;
+      const { lane, top: laneTop, height: laneH } = rect;
       for (const trace of lane.traces) {
         const value = heldValue(trace.points, overlay.hoverT);
         if (value == null) continue;
