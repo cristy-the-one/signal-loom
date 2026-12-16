@@ -6,7 +6,7 @@ export interface NoticeAction {
 }
 
 type Options = { kind?: string; action?: NoticeAction };
-type Hint = "loupe" | "split" | "grouped";
+type Hint = "loupe" | "split" | "grouped" | "scroll";
 const seen = new Set<Hint>();
 const hintDeadline = performance.now() + 5 * 60_000;
 const timers = new Map<HTMLElement, number>();

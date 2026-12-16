@@ -123,10 +123,10 @@ describe("layoutLanes", () => {
     expect(layoutLanes(lanes, 300, -50).scroll).toBe(0);
   });
 
-  it("reserves a header row for each signal sharing a lane", () => {
-    const lanes = [lane(false, 4), ...Array.from({ length: 30 }, () => lane(false))];
+  it("reserves a label row for the title and each signal sharing a lane", () => {
+    const lanes = [{ ...lane(false, 4), title: "T1 · V (4)" }, ...Array.from({ length: 30 }, () => lane(false))];
     const layout = layoutLanes(lanes, 300);
-    expect(layout.rects[0].height).toBe(80);
+    expect(layout.rects[0].height).toBe(5 * 18 + 4);
     expect(layout.rects[1].height).toBe(40);
   });
 

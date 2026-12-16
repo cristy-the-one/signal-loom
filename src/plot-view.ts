@@ -2,13 +2,15 @@ import * as api from "./api";
 import { drawBus, drawWidgets, resolveWidgets, type ResolvedWidget } from "./gauges";
 import { els } from "./dom";
 import { severityOf } from "./family";
-import { formatSpan, formatTimeForSpan, formatUs, readoutFor } from "./format";
+import { formatReading, formatSpan, formatTimeForSpan, formatUs, readoutFor } from "./format";
+import { syncLaneScroll } from "./lane-scroll";
 import { buildLaneSpecs, isChecksumSignal, orderLaneSpecs, resolveTraceStyle } from "./lanes";
 import { parseMath } from "./math-eval";
 import { activeView, baseName, colorFor, compareName, faultStep, isCompareName, labelForValue, signalNamed } from "./model";
 import { clusterInteraction } from "./panels/cluster";
 import { syncEventSelection } from "./panels/events";
-import { laneDragOverlay, renderTracks } from "./panels/tracks";
+import { closeColorPicker } from "./panels/color-picker";
+import { closeLaneMenu, syncLaneMenu } from "./panels/lane-menu";
 import {
   computeLaneLoupeWindows,
   drawLaneLoupe,
@@ -68,7 +70,7 @@ function stageMessage(): string | null {
   return null;
 }
 
-/** Live values for defined math channels at the current playhead (for cluster gadgets & track headers). */
+/** Live values for defined math channels at the current playhead (for cluster gadgets & lane labels). */
 export function liveMathValues(): Map<string, number> {
   const out = new Map<string, number>();
   if (state.math.length === 0) return out;
@@ -153,6 +155,9 @@ function makeRawTrace(name: string, byName: Map<string, { points: { t: number; v
 }
 
 let lastLanes: PlotLane[] = [];
+let laneHoverLabel: string | null = null;
+let laneDragIndex = -1;
+let laneDropIndex: number | null = null;
 let loupeState: { range: TimeRange; factor: number; anchorX: number } | null = null;
 let laneLoupeDock: { side: "left" | "right"; vside: "top" | "bottom" } | null = null;
 let laneLoupeFetchSeq = 0;
@@ -245,14 +250,35 @@ export function setLoupeState(next: { range: TimeRange; factor: number; anchorX:
   loupeState = next;
 }
 
-/** Latest rendered lanes, used by `transport.ts` for lane hover, the loupe and keyboard reordering. */
+/** Latest rendered lanes, used by `transport.ts` for lane hover, label click-to-focus and drag-to-reorder. */
 export function currentPlotLanes(): PlotLane[] {
   return lastLanes;
 }
 
+export function setLaneDragOverlay(next: {
+  hoverLabel?: string | null;
+  dragLaneIndex?: number;
+  dropLaneIndex?: number | null;
+}): void {
+  if (next.hoverLabel !== undefined) laneHoverLabel = next.hoverLabel;
+  if (next.dragLaneIndex !== undefined) laneDragIndex = next.dragLaneIndex;
+  if (next.dropLaneIndex !== undefined) laneDropIndex = next.dropLaneIndex;
+}
+
 /** Build tracks and traces according to `state.laneMode` (`overlay` / `split` / `grouped`). */
-function buildLanes(): { traces: Trace[]; lanes: PlotLane[]; hasMixedScale: boolean } {
+function buildLanes(mathValues: ReadonlyMap<string, number>): { traces: Trace[]; lanes: PlotLane[]; hasMixedScale: boolean } {
   const byName = new Map(state.series.map((item) => [item.name, item]));
+  const heldByName = new Map(state.held.map((item) => [item.name, item]));
+  const readingAtPlayhead = (name: string): string => {
+    const readout = readoutFor(signalNamed(name));
+    const held = heldByName.get(name);
+    if (held) {
+      const text = formatReading(held.value, readout).trim();
+      return held.label ? `${text} ${held.label}` : text;
+    }
+    const mathVal = mathValues.get(name);
+    return mathVal != null ? formatReading(mathVal, readout).trim() : "";
+  };
   const visibleBases = [...state.plotted];
   const rawSpecs = buildLaneSpecs(visibleBases, state.laneMode, state.signalLanes, signalNamed, state.signalStyles);
   const specs = orderLaneSpecs(rawSpecs, state.laneOrder);
@@ -277,6 +303,7 @@ function buildLanes(): { traces: Trace[]; lanes: PlotLane[]; hasMixedScale: bool
     const hasRealSignals = spec.signals.some((s) => !isChecksumSignal(s));
     for (const sig of spec.signals) {
       const trace = makeRawTrace(sig, byName);
+      trace.reading = readingAtPlayhead(sig);
       if (hasRealSignals && isChecksumSignal(sig)) trace.muted = true;
       if (focusSignal != null) {
         if (sig === focusSignal) trace.focused = true;
@@ -319,7 +346,6 @@ function buildLanes(): { traces: Trace[]; lanes: PlotLane[]; hasMixedScale: bool
       compact: spec.compact,
       focused: laneIsFocused,
       dimmed: laneIsDimmed,
-      badge: spec.badge,
     };
   });
 
@@ -435,7 +461,6 @@ function placeLaneLoupe(
   const plotBottom = Math.max(plotTop + 40, Math.round(plotRect.bottom - stage.top - 26));
   const panelW = els.laneLoupePanel.offsetWidth || Math.min(404, stage.width - 28);
   const panelH = els.laneLoupePanel.offsetHeight || 226;
-  // Dock inside the plot, clear of the track headers on its left.
   const dockLeft = Math.round(plotRect.left - stage.left) + 12;
 
   if (!laneLoupeDock) {
@@ -504,7 +529,7 @@ function renderClusterReadout(widgets: ResolvedWidget[] | null): void {
   }
 }
 
-/** Paints the stage, track headers, gauges, bus strip, timeline, crosshair and transport readouts from the state. */
+/** Paints the stage, gauges, bus strip, timeline, crosshair and transport readouts from the state. */
 export function paint(): void {
   const summary = state.summary;
   renderFaultLine();
@@ -512,9 +537,15 @@ export function paint(): void {
   els.stageMsg.hidden = message == null;
   els.stageMsg.textContent = message ?? "";
   const mathVals = liveMathValues();
-  const { traces, lanes } = buildLanes();
-  // Track headers come first: showing them narrows `#plot`, and they hold the scroll position the lanes follow.
-  renderTracks(lanes, mathVals);
+  const { traces, lanes } = buildLanes(mathVals);
+  if (state.plotted.length === 0) {
+    closeLaneMenu();
+    closeColorPicker();
+  } else {
+    syncLaneMenu();
+  }
+  // The lane scrollbar holds the scroll position the plot draws at.
+  syncLaneScroll(lanes);
   els.scaleNote.textContent =
     state.yScale === "window"
       ? "Window: each trace fits the visible span"
@@ -531,7 +562,9 @@ export function paint(): void {
       cursorA: state.cursorA,
       cursorB: state.cursorB,
       boxZoom: state.boxZoom,
-      ...laneDragOverlay(),
+      hoverLabel: laneHoverLabel,
+      dragLaneIndex: laneDragIndex,
+      dropLaneIndex: laneDropIndex,
       loupeLaneIndex: state.laneLoupe && state.laneLoupeOpen ? state.hoverLane : -1,
     },
     lanes,

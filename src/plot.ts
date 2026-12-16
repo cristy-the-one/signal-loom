@@ -56,6 +56,8 @@ export interface Trace {
   style?: ConcreteTraceStyle;
   /** Optional enum `VAL_` labels used by `"state"` and `"flag"` ribbons. */
   labels?: { value: number; label: string }[];
+  /** The value at the playhead as text, shown in the lane label of analog tracks. */
+  reading?: string;
 }
 
 export interface PlotLane {
@@ -68,8 +70,6 @@ export interface PlotLane {
   compact?: boolean;
   focused?: boolean;
   dimmed?: boolean;
-  /** Track badge (`T1`, `T2`, ...) shown beside the lane's signals in `grouped` mode. */
-  badge?: string;
 }
 
 export interface PlotOverlay {
@@ -77,6 +77,8 @@ export interface PlotOverlay {
   cursorA: number | null;
   cursorB: number | null;
   boxZoom?: { t0: number; t1: number } | null;
+  /** `key` of the lane label under the pointer, from `laneLabelAt`. */
+  hoverLabel?: string | null;
   dragLaneIndex?: number;
   dropLaneIndex?: number | null;
   loupeLaneIndex?: number;
@@ -102,9 +104,10 @@ function yForTrace(value: number, trace: Trace, top: number, height: number): nu
 /** Lanes never shrink below these heights. A stack that would need to scrolls instead. */
 export const MIN_COMPACT_LANE = 20;
 export const MIN_NORMAL_LANE = 40;
-/** Height one signal's row takes in a track header, and the most rows a lane reserves room for. */
-const HEADER_ROW = 20;
-const HEADER_ROWS_MAX = 8;
+/** Lane labels are translucent pills drawn over the traces: their height, row pitch, and the most rows a lane reserves room for. */
+const LABEL_H = 17;
+const LABEL_PITCH = 18;
+const LABEL_ROWS_MAX = 8;
 
 export interface LaneRect {
   lane: PlotLane;
@@ -122,9 +125,64 @@ export interface LaneLayout {
   maxScroll: number;
 }
 
+interface LabelRow {
+  text: string;
+  /** Reading at the playhead. Empty on ribbons, whose bars already spell the value out. */
+  value: string;
+  color: string | null;
+  /** The signal this row stands for, or null for the title of a lane that several signals share. */
+  signal: string | null;
+  /** True when a click focuses this one signal rather than the whole lane. */
+  solo: boolean;
+  /** Index into `lane.traces`, which places the row on its band in a ribbon lane. */
+  band: number;
+  focused: boolean;
+  dimmed: boolean;
+}
+
+/**
+ * The labels a lane carries. One signal: a single pill. Several: a title pill, then one per signal so
+ * each color has a name. A checksum folded into a lane gets its own row under the signal it travels with.
+ */
+function laneLabelRows(lane: PlotLane): LabelRow[] {
+  const own = lane.traces.filter((trace) => !trace.dashed);
+  const main = own.filter((trace) => !trace.muted);
+  const rowFor = (trace: Trace, text: string, solo: boolean): LabelRow => ({
+    text,
+    value: lane.compact ? "" : (trace.reading ?? ""),
+    color: trace.color,
+    signal: trace.name,
+    solo,
+    band: lane.traces.indexOf(trace),
+    focused: solo ? trace.focused === true : lane.focused === true,
+    dimmed: solo ? trace.dimmed === true : false,
+  });
+  if (main.length === 1) {
+    return [
+      rowFor(main[0], lane.title || main[0].name, false),
+      ...own.filter((trace) => trace.muted).map((trace) => rowFor(trace, trace.name, true)),
+    ];
+  }
+  const rows = own.map((trace) => rowFor(trace, trace.name, true));
+  if (lane.compact || !lane.title) return rows;
+  const title: LabelRow = {
+    text: lane.title,
+    value: "",
+    color: null,
+    signal: null,
+    solo: false,
+    band: 0,
+    focused: lane.focused === true,
+    dimmed: false,
+  };
+  return [title, ...rows];
+}
+
 function minLaneHeight(lane: PlotLane): number {
-  const rows = Math.min(HEADER_ROWS_MAX, Math.max(1, lane.traces.filter((t) => !t.dashed).length));
-  return Math.max(lane.compact ? MIN_COMPACT_LANE : MIN_NORMAL_LANE, rows * HEADER_ROW);
+  const rows = Math.min(LABEL_ROWS_MAX, Math.max(1, laneLabelRows(lane).length));
+  return lane.compact
+    ? Math.max(MIN_COMPACT_LANE, rows * MIN_COMPACT_LANE)
+    : Math.max(MIN_NORMAL_LANE, rows * LABEL_PITCH + 4);
 }
 
 /** Splits `avail` evenly, except that no entry drops below its minimum. */
@@ -195,7 +253,7 @@ export function layoutLanes(lanes: PlotLane[], plotH: number, scroll = 0): LaneL
 
 let laneScroll = 0;
 
-/** Sets how far the lane stack is scrolled, in CSS pixels. The track headers own the scrollbar. */
+/** Sets how far the lane stack is scrolled, in CSS pixels. The scrollbar beside the plot owns the value. */
 export function setLaneScroll(px: number): void {
   laneScroll = Math.max(0, px);
 }
@@ -204,6 +262,40 @@ export function setLaneScroll(px: number): void {
 export function plotLaneLayout(canvas: HTMLCanvasElement, lanes: PlotLane[]): LaneLayout {
   const rect = canvas.getBoundingClientRect();
   return layoutLanes(lanes, Math.max(1, rect.height - PAD.top - PAD.bottom), laneScroll);
+}
+
+/** Where one lane label was drawn, for pointer hit-testing. */
+export interface LaneLabelHit {
+  /** Stable while the lanes are: `lane:row`. */
+  key: string;
+  lane: number;
+  signal: string | null;
+  solo: boolean;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Left edge of the label's menu button, drawn only while the label is hovered. */
+  menuX: number | null;
+}
+
+let labelHits: LaneLabelHit[] = [];
+
+/** The lane label under `(clientX, clientY)` as `drawPlot` last drew them, and whether the point is on its menu button. */
+export function laneLabelAt(
+  canvas: HTMLCanvasElement,
+  clientX: number,
+  clientY: number,
+): { hit: LaneLabelHit; onMenu: boolean } | null {
+  const bounds = canvas.getBoundingClientRect();
+  const x = clientX - bounds.left;
+  const y = clientY - bounds.top;
+  for (const hit of labelHits) {
+    if (x >= hit.x - 2 && x <= hit.x + hit.w + 6 && y >= hit.y - 1 && y <= hit.y + hit.h + 1) {
+      return { hit, onMenu: hit.menuX != null && x >= hit.menuX };
+    }
+  }
+  return null;
 }
 
 /** Index of the lane vertically containing `clientY`, or -1 when outside the plot lanes. */
@@ -477,6 +569,79 @@ export function laneDropIndexAt(
   return rects.length;
 }
 
+/** Draws one translucent label pill and returns its width and where its menu button starts. */
+function drawLaneLabel(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  row: LabelRow,
+  options: { hovered: boolean; grip: boolean; laneDimmed: boolean },
+): { w: number; menuX: number | null } {
+  ctx.save();
+  ctx.font = `500 10px ${MONO}`;
+  const padX = 6;
+  const gripPad = options.grip ? 12 : 0;
+  const dotPad = row.color ? 10 : 0;
+  const textW = ctx.measureText(row.text).width;
+  const valueW = row.value ? 8 + ctx.measureText(row.value).width : 0;
+  const menuW = options.hovered && row.signal ? 16 : 0;
+  const w = Math.ceil(padX * 2 + gripPad + dotPad + textW + valueW + menuW);
+
+  if (options.laneDimmed || row.dimmed) ctx.globalAlpha = 0.56;
+
+  // Translucent backing, so the trace underneath still reads through the label.
+  ctx.fillStyle = row.focused
+    ? "rgba(28, 24, 16, 0.84)"
+    : options.hovered
+      ? "rgba(20, 30, 40, 0.9)"
+      : "rgba(14, 21, 28, 0.72)";
+  ctx.strokeStyle = row.focused
+    ? "rgba(230, 162, 60, 0.85)"
+    : options.hovered
+      ? "rgba(230, 162, 60, 0.55)"
+      : "rgba(180, 210, 232, 0.24)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  roundRect(ctx, x + 0.5, y + 0.5, w, LABEL_H, 3);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+  ctx.fillRect(x + 2, y + 1, Math.max(0, w - 4), 1);
+
+  if (options.grip) {
+    ctx.fillStyle = options.hovered || row.focused ? AMBER : "rgba(155, 175, 190, 0.55)";
+    for (let r = 0; r < 3; r += 1) {
+      ctx.fillRect(x + 5, y + 4 + r * 3.5, 1.5, 1.5);
+      ctx.fillRect(x + 8, y + 4 + r * 3.5, 1.5, 1.5);
+    }
+  }
+  if (row.color) {
+    ctx.fillStyle = row.color;
+    ctx.fillRect(x + padX + gripPad, y + 5.5, 5, 6);
+  }
+
+  const midY = y + LABEL_H / 2 + 0.5;
+  let cx = x + padX + gripPad + dotPad;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = row.focused ? "#fff4dc" : "#e7eef3";
+  ctx.fillText(row.text, cx, midY);
+  cx += textW;
+  if (row.value) {
+    ctx.fillStyle = row.focused ? "rgba(255, 244, 220, 0.78)" : "rgba(159, 196, 224, 0.92)";
+    ctx.fillText(row.value, cx + 8, midY);
+    cx += valueW;
+  }
+  let menuX: number | null = null;
+  if (menuW > 0) {
+    menuX = cx + 3;
+    ctx.fillStyle = AMBER;
+    for (let d = 0; d < 3; d += 1) ctx.fillRect(cx + 6 + d * 3.5, midY - 1, 1.6, 1.6);
+  }
+  ctx.restore();
+  return { w, menuX };
+}
+
 export function drawPlot(
   canvas: HTMLCanvasElement,
   view: { t0: number; t1: number },
@@ -515,6 +680,7 @@ export function drawPlot(
   const multiLane = effectiveLanes.length > 1;
   const { rects, laneGap } = layoutLanes(effectiveLanes, plotH, laneScroll);
   const offscreen = (rect: LaneRect) => rect.top + rect.height < PAD.top || rect.top > PAD.top + plotH;
+  labelHits = [];
 
   ctx.save();
   ctx.beginPath();
@@ -600,7 +766,7 @@ export function drawPlot(
     ctx.save();
     ctx.globalAlpha = laneAlpha;
     if (lane.compact && lane.traces.length > 0) {
-      // Ribbon fills the full compact lane height; the lane's name lives in its track header.
+      // Ribbon fills the full compact lane height; its translucent label is drawn over it below.
       const count = lane.traces.length;
       const subGap = count > 1 ? 2 : 0;
       const subH = Math.max(8, (laneH - subGap * (count - 1)) / count);
@@ -619,6 +785,44 @@ export function drawPlot(
       }
     }
     ctx.restore();
+
+    // Lane labels go on top of the traces. They are see-through, so they cost the plot no room.
+    if (laneH >= LABEL_H + 1) {
+      const rows = laneLabelRows(lane);
+      const bands = Math.max(1, lane.traces.length);
+      const bandGap = bands > 1 ? 2 : 0;
+      const bandH = Math.max(8, (laneH - bandGap * (bands - 1)) / bands);
+      rows.forEach((row, idx) => {
+        if (!row.text) return;
+        let rowY: number;
+        if (!lane.compact) rowY = laneTop + 3 + idx * LABEL_PITCH;
+        else if (rows.length === 1) rowY = laneTop + Math.max(2, Math.floor((laneH - LABEL_H) / 2));
+        else rowY = laneTop + row.band * (bandH + bandGap) + Math.max(0, Math.floor((bandH - LABEL_H) / 2));
+        if (idx > 0 && rowY + LABEL_H > laneTop + laneH + 0.5) return;
+        const key = `${k}:${idx}`;
+        const labelX = PAD.left + 4;
+        const drawn = drawLaneLabel(ctx, labelX, rowY, row, {
+          hovered: overlay.hoverLabel === key,
+          grip: multiLane && idx === 0,
+          laneDimmed: lane.dimmed === true,
+        });
+        const visibleTop = Math.max(rowY, laneTop, PAD.top);
+        const visibleBottom = Math.min(rowY + LABEL_H, laneTop + laneH, PAD.top + plotH);
+        if (visibleBottom - visibleTop >= 6) {
+          labelHits.push({
+            key,
+            lane: k,
+            signal: row.signal,
+            solo: row.solo,
+            x: labelX,
+            y: visibleTop,
+            w: drawn.w,
+            h: visibleBottom - visibleTop,
+            menuX: drawn.menuX,
+          });
+        }
+      });
+    }
 
     if (!lane.compact && lane.sharedScale && lane.traces.length > 0 && laneH >= 32) {
       ctx.font = `10px ${MONO}`;
