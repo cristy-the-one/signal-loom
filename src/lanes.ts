@@ -55,7 +55,7 @@ export function isRibbonStyle(style: ConcreteTraceStyle): boolean {
 
 export interface SignalLaneSpec {
   id: string;
-  /** Short badge shown in the track headers in `grouped` mode (`T1`, `T2`, …). */
+  /** Short badge naming the track in `grouped` mode (`T1`, `T2`, …). */
   badge: string;
   /** Title rendered inside the lane when multiple tracks are stacked. */
   title: string;
